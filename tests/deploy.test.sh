@@ -8,7 +8,7 @@ W="$(mktemp -d "${TMPDIR:-/tmp}/deploy-test.XXXXXX")"
 export TEST_CALLS="$W/calls" TEST_HEALTH="$W/bad-shas" TEST_CURRENT="$W/current" TEST_STATE="$W/state"
 : > "$TEST_CALLS"; : > "$TEST_HEALTH"
 
-git init -q --bare "$W/origin.git"
+git init -q --bare "$W/origin.git" && git -C "$W/origin.git" symbolic-ref HEAD refs/heads/main
 git init -q "$W/seed" && cd "$W/seed" || exit 1
 git config user.email t@example.com; git config user.name t
 mkdir -p scripts .keepwright web api docs
