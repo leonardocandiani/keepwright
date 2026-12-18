@@ -1,0 +1,82 @@
+#!/usr/bin/env bun
+/**
+ * validate-pr-fix-rounds.ts: checks the PR body written by the "fix until clean" step
+ * (`/keepwright:clean`, rule: .claude/rules/04-pr-flow.md).
+ *
+ * The step: an independent reviewer reads the diff, every accepted finding becomes a failing test, then the fix,
+ * then a fresh review. At most 3 rounds. What is left goes in the PR body under `## Não resolvido`, one finding per line.
+ *
+ * It fails (exit 1) when the body:
+ *   1. mentions "rodada N" / "round N" but has no `## Não resolvido` (or `## Unresolved`) section;
+ *   2. mentions a round above 3;
+ *   3. says it is clean ("limpo", "clean", "sem achados", "no findings") while that section still lists an item.
+ *
+ * A body with no round mention is not touched: the step is opt-in, so a PR that never ran it passes.
+ *
+ * Input: PR_BODY (env), or --body-file <path>. Without either it SKIPs (pre-push has no PR yet).
+ * Text inside code fences and inline code is ignored, so pasted tool output cannot trip the checks.
+ * Exit 0 ok or skipped, 1 rejected, 2 usage.
+ */
+import { readFileSync } from "node:fs";
+
+const MAX_ROUNDS = 3;
+const SECTION = /^#{1,6}\s*(n[aã]o resolvido|unresolved)\s*$/i;
+const NONE_ITEM = /^(nenhum|nenhuma|none|n\/a|-|nada)\.?$/i;
+const CLEAN_CLAIM = /(?<!(?:n[aã]o|not|nem|isn't)\s+(?:\S+\s+)?)(?<!un)\b(limpo|clean|sem achados|zero achados|no findings)\b/i;
+
+type Verdict = { ok: boolean; problems: string[] };
+
+function checkBody(raw: string): Verdict {
+  const body = raw.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
+  const rounds = [...body.matchAll(/\b(?:rodada|round)\s+(\d+)\b/gi)].map((m) => Number(m[1]));
+  if (rounds.length === 0) return { ok: true, problems: [] };
+
+  const problems: string[] = [];
+  const lines = body.split("\n");
+  const start = lines.findIndex((l) => SECTION.test(l.trim()));
+  if (start === -1) {
+    problems.push("the body mentions a round but has no `## Não resolvido` section (write `Nenhum` under it when nothing is left)");
+  }
+  const highest = Math.max(...rounds);
+  if (highest > MAX_ROUNDS) {
+    problems.push(`round ${highest} is above the limit of ${MAX_ROUNDS}: stop at ${MAX_ROUNDS} and list the rest under \`## Não resolvido\``);
+  }
+
+  const outside: string[] = [];
+  const open: string[] = [];
+  if (start !== -1) {
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) if (/^#{1,6}\s/.test(lines[i])) { end = i; break; }
+    lines.forEach((l, i) => { if (i < start || i >= end) outside.push(l); });
+    for (const l of lines.slice(start + 1, end)) {
+      const item = l.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
+      if (item && !NONE_ITEM.test(item)) open.push(item);
+    }
+  } else {
+    outside.push(...lines);
+  }
+
+  if (open.length > 0 && CLEAN_CLAIM.test(outside.join("\n"))) {
+    problems.push(`the body says it is clean but \`## Não resolvido\` lists ${open.length} open item(s)`);
+  }
+  return { ok: problems.length === 0, problems };
+}
+
+{
+  const argv = process.argv.slice(2);
+  const i = argv.indexOf("--body-file");
+  let body = process.env.PR_BODY || "";
+  if (i !== -1) {
+    if (!argv[i + 1]) { console.error("error: --body-file needs a path"); process.exit(2); }
+    body = readFileSync(argv[i + 1], "utf8");
+  }
+  if (!body.trim()) {
+    console.log("[validate-pr-fix-rounds] SKIP: no PR_BODY (pre-push has no PR yet).");
+    process.exit(0);
+  }
+  const v = checkBody(body);
+  if (v.ok) { console.log("[validate-pr-fix-rounds] OK"); process.exit(0); }
+  console.error("[validate-pr-fix-rounds] REJECTED");
+  for (const p of v.problems) console.error(`  - ${p}`);
+  process.exit(1);
+}

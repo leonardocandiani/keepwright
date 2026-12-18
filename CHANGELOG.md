@@ -7,6 +7,20 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-18
+
+Fix until clean, on top of the 2.4.0 flow. Nothing existing changes.
+
+### Added
+
+- **`/keepwright:clean`**: an independent reviewer (autoreview with another engine, or a read-only subagent running
+  the `pr-review` procedure) reads the diff; each accepted finding becomes a failing test, then the fix, then a
+  fresh review; at most 3 rounds. It reuses `REVIEW.md`, `pr-review` and the contract flow, and runs on the
+  logged-in subscription with no API key.
+- **`validate-pr-fix-rounds.ts`**: rejects a PR body that mentions "rodada N" without a `## Não resolvido` section,
+  mentions a round above 3, or says "limpo" with an open item listed. A body that never ran the step passes.
+  CI runs it on every PR; test in `tests/rounds.test.sh`.
+
 ## [2.4.0] - 2026-12-18
 
 The fast flow. A PR is judged by its diff, not by who opened it: most PRs merge on a green CI with no

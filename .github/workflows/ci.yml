@@ -192,6 +192,7 @@ jobs:
             "templates/validators/validate-claude-md-sync.ts.template"
             "templates/validators/validate-epistemic-hierarchy.ts.template"
             "templates/validators/validate-empirical-proof.ts.template"
+            "templates/validators/validate-pr-fix-rounds.ts.template"
             "templates/validators/validate-webhook-active.ts.template"
             "templates/hooks/gen-project-structure.ts.template"
             "templates/hooks/gen-todos-report.ts.template"
