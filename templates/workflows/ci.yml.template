@@ -2,6 +2,10 @@
 # audit looks for this marker to tell this file apart from one you already had.
 name: CI
 
+# Runs on GitHub-hosted runners unless the repository variable CI_RUNS_ON points at a pool.
+# A self-hosted pool is the exception and needs its reason written in .keepwright/runner.md
+# (measured time and cost against the hosted runner): a busy machine's queue is part of every PR's time.
+
 on:
   push:
     branches: [main]

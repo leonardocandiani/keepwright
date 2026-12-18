@@ -41,13 +41,16 @@ nowhere.
    detected value pre-selected as the recommended option. Only ask about choices
    that detection left genuinely ambiguous:
    - **Stack** — confirm detected or correct it
-   - **Deploy** — vercel | supabase-functions | docker-ghcr | npm-publish | static-pages | none
-   - **Runner**: self-hosted (zero CI minutes) | github. Either way every
-     job reads `runs-on` from the repository variable `CI_RUNS_ON` and falls
-     back to `ubuntu-latest` when it is unset. For self-hosted, bring the runner
-     up with `scripts/setup-self-hosted-runner.sh` and finish with the
-     `gh variable set CI_RUNS_ON ...` line it prints; deleting the variable
-     sends the repo back to GitHub-hosted runners without a PR.
+   - **Deploy**: vercel | supabase-functions | docker-ghcr | npm-publish | static-pages | cloudflare-workers | none
+     (`cloudflare-workers` is detected from a `wrangler.toml|json|jsonc` at the root)
+   - **Runner**: **github (hosted, the default)** | self-hosted. Every job reads `runs-on`
+     from the repository variable `CI_RUNS_ON` and falls back to `ubuntu-latest` when it is
+     unset. Choose self-hosted only with a reason written down: set `runnerReason` in the
+     config (measured time and cost against the hosted runner; the engine refuses
+     `self-hosted` without it and writes it to `.keepwright/runner.md`). A busy machine's
+     queue becomes part of every PR's time. Then bring the runner up with
+     `scripts/setup-self-hosted-runner.sh` and finish with the `gh variable set CI_RUNS_ON ...`
+     line it prints; deleting the variable sends the repo back to GitHub-hosted runners.
    - **Auth** — oauth (subscription token, no metered cost) | apikey (pay per use)
    - **Critical files / custom validators** — optional, multi-select
 
@@ -73,6 +76,38 @@ nowhere.
    Then, if issue triage is enabled (the default), seed its labels once:
    `bash scripts/seed-labels.sh <owner>/<repo>` (deterministic; the triage
    workflow itself never creates labels — see `.claude/rules/09-issue-triage.md`).
+
+5b. **Fast flow (rails, merge, deploy).** The apply step installed the three merge rails
+   (`scripts/classify-diff.sh` + `.keepwright/rails.conf`), the merge job and the deploy hooks.
+   Fill the project's own parts with the user:
+   - **Risk paths** in `.keepwright/rails.conf`: show the defaults (secrets, auth, payments, sending to a
+     third party, infra, workflows, the gates) and add the project's own (`risk <word> <ERE>`), plus the
+     `proof` path for database migrations.
+   - **Observe first.** The config ships with `mode observe`: the merge job decides and logs
+     "would merge" without merging. Run a few PRs, compare with what you would have decided, then set
+     `mode enforce`.
+   - **Branch protection.** Check it: `gh api repos/<owner>/<repo>/branches/<default>/protection`. A private
+     repo on the free plan has none, and there `gh pr merge --auto` merges at once without waiting for the
+     CI. keepwright therefore uses its own gate. `--auto` is only an option when the protection requires
+     the checks.
+   - **`AUTOMERGE_TOKEN`** (optional PAT in a repository secret): without it a merge by `GITHUB_TOKEN` starts no
+     `push` workflow (the job dispatches the deploy workflow by hand) and a branch that is behind is not updated.
+   - **Labels**: `bash scripts/seed-labels.sh <owner>/<repo>` creates `hold` and `migration-ok`.
+   - **Deploy hooks** in `.keepwright/deploy.conf.sh`: `hook_install`, `hook_restart`, `hook_health` and the
+     `SERVICES` paths, then `DEPLOY_CONFIGURED=1`. For a runtime on a machine, run `scripts/deploy-watch.sh`
+     there (every 60 s, same script). Try it first with `bash scripts/deploy.sh --dry-run`.
+   - **Customer-facing agent?** List its folders in `.keepwright/customer-facing.conf`: those files must use an
+     API key through the AI Gateway, never a subscription login (observe mode until measured).
+
+5c. **New project from scratch: Cloudflare mold.** For a repo with no code yet, offer the molds in
+   `${CLAUDE_PLUGIN_ROOT}/templates/cloudflare/README.md` and default to the base mold (Workers + Hono,
+   Vite + React or HTMX, D1 and Durable Objects; Rust only for a measured bottleneck). Do not copy
+   Cloudflare's code: point at the official template, for example
+   `npm create cloudflare@latest -- my-app --template=cloudflare/templates/vite-react-template`, then
+   return to step 2 with `deploy: cloudflare-workers`. The second option is the **AI app mold**
+   (`templates/cloudflare/ai-app/`: a skeleton with the wiring points of a WhatsApp attendant, and the rule
+   that a customer-facing agent uses an API key through the AI Gateway). Check any Cloudflare name in the
+   current docs before you write it.
 
 6. **Derive patterns (optional, repos with real code).** Run the derive-patterns
    workflow (`scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/derive-patterns.js"`) to

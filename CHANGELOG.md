@@ -7,6 +7,44 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-18
+
+The fast flow. A PR is judged by its diff, not by who opened it: most PRs merge on a green CI with no
+human turn and no review job, the risky ones keep their guard rails, and the merge starts the deploy.
+Existing installs are untouched: `apply` never overwrites a file, so run `/keepwright:audit` to see what
+a repo is missing and `/keepwright:setup --mode maintain` to add it.
+
+### Added
+
+- **Three merge rails** (`scripts/classify-diff.sh`, policy in `.keepwright/rails.conf`): express (up to 3 files
+  and 150 lines, no risk path), standard, gold (secrets, auth, payments, sending to a third party, infra,
+  workflows, the gates). A `proof` path (migrations) waits for the label `migration-ok`.
+- **Merge gate** (`scripts/automerge.sh`, `scripts/automerge-gate.sh`): merges on a green CI on every rail, tied to the
+  tested SHA, fails closed, updates a branch that is behind. Gold merges without a label and gets a notice
+  after the merge with the rollback command. It is our own gate, not `gh pr merge --auto`, which merges at once
+  on a private repository without branch protection. `hold` and `AUTOMERGE=off` stop it.
+- **Observe mode** (`mode observe` in `rails.conf`, shipped as the default): the merge job logs "would merge".
+- **Contract for gold** (`scripts/contract-check.sh`, `.keepwright/contracts/*.contract`): a strict type check, a schema
+  at the border and a risk test that must fail on the old code. A verified contract replaces the AI review.
+- **Continuous deploy**: `deploy-main.yml` (push to main), `scripts/deploy.sh` (restarts only what the diff touched,
+  health proof, automatic rollback, `--rollback`, `--dry-run`), `scripts/deploy-watch.sh` (a 60 s watcher for a
+  runtime on a machine) and the project hooks in `.keepwright/deploy.conf.sh`.
+- **`/keepwright:flow`** (`scripts/flow-measure.sh`): opened, CI green, merged and live per PR, median and p90 per rail.
+- **Cloudflare**: stack and deploy `cloudflare-workers` (`wrangler deploy`, health proof, `wrangler rollback`),
+  and molds for new projects in `templates/cloudflare/` (base, and an AI app skeleton for a WhatsApp attendant)
+  that point at the official `cloudflare/templates`.
+- **`validate-no-subscription-login`** (observe mode): a customer-facing agent must use an API key through the
+  AI Gateway, never a Claude Code or Codex subscription login. Paths in `.keepwright/customer-facing.conf`.
+- `/keepwright:audit` checks that the three rails exist and are reachable, with a probe on the installed classifier.
+- Tests (`bash tests/run.sh`): classifier, gate, merge job, deploy, measurement, contract, audit and the subscription validator.
+
+### Changed
+
+- **The review runs on the gold rail only**, and only when the PR has no verified contract.
+- **`pr-auto-merge.yml` is the rails flow.** The old Tier S version (inert changes only, everyone else human) is gone
+  from the templates; the rules, CLAUDE.md, REVIEW.md and README follow.
+- **The runner default is GitHub-hosted.** `self-hosted` needs `runnerReason`, written to `.keepwright/runner.md`.
+
 ## [2.3.1] - 2026-09-29
 
 ### Changed

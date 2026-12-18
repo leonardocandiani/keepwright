@@ -13,10 +13,13 @@
 #   DEPLOY_WORKFLOW   optional file name (deploy.yml). Without the PAT a merge starts no `push` workflow either,
 #                     so after the merge the job dispatches this one (workflow_dispatch works with GITHUB_TOKEN).
 #   AUTOMERGE_OFF=1   kill switch: decide nothing, exit 0.
+#   RAILS_CONF        path of the rails config (default .keepwright/rails.conf). `mode observe` there makes the job
+#                     decide and log "would merge" without acting; `mode enforce` acts. No `mode` line means enforce.
 # Exit 0 decision taken (skip included), 1 execution error, 2 usage.
 set -uo pipefail
 
 PR=""; SHA=""; REPO="${GITHUB_REPOSITORY:-}"; OWN="Auto-merge"; DRY=0
+CONFIG="${RAILS_CONF:-.keepwright/rails.conf}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) PR="${2:-}"; shift 2 ;;
@@ -62,11 +65,16 @@ INPUT="$(jq -n --argjson pr "$PRJ" --argjson files "$FILES" --argjson checks "$C
   merge_state: ($pr.mergeable_state // "unknown"),
   behind_by: $behind, checks: $checks, own_checks: ($own | split(","))}')"
 
-VERDICT="$(printf '%s' "$INPUT" | bash "$HERE/automerge-gate.sh")" || fail "the gate could not decide"
+VERDICT="$(printf '%s' "$INPUT" | bash "$HERE/automerge-gate.sh" --config "$CONFIG")" || fail "the gate could not decide"
 v() { printf '%s\n' "$VERDICT" | sed -n "s/^$1=//p"; }
 ACTION="$(v action)"; RAIL="$(v rail)"; WHY="$(v reason)"
 echo "automerge pr=$PR action=$ACTION rail=$RAIL reason=\"$WHY\""
 [ "$DRY" = 1 ] || [ "$ACTION" = skip ] && exit 0
+MODE="$(awk '$1 == "mode" { print $2; exit }' "$CONFIG" 2>/dev/null | tr -d '\r')"
+if [ "${MODE:-enforce}" = observe ]; then
+  echo "observe: would $ACTION PR #$PR ($RAIL track). Set 'mode enforce' in $CONFIG when this log matches what you would have decided."
+  exit 0
+fi
 
 if [ "$ACTION" = update ]; then
   if [ "$HAS_PAT" = 0 ]; then

@@ -1,70 +1,93 @@
-# Safe Merge — double gate + `mergeStateStatus: CLEAN`
+# Safe Merge: rails, green CI, `mergeStateStatus: CLEAN`
 
-Operational invariant of {{PROJECT}}. Loaded in every session that runs
-`gh pr merge`. Origin: a recurring incident where an agent merged a PR with a
-failing check because it trusted `mergeable` without checking `mergeStateStatus`.
-Classified as serious.
+Operational invariant of {{PROJECT}}. A PR with a green CI merges on its own, on every rail. Nobody waits
+for a turn or for a go, because the wait was the slowest part of the PR (a typo and a migration used to
+queue in the same line). The control did not go away: it moved from a person's attention to checks.
 
-## Founding principle
+Origin of the CLEAN rule: a recurring incident where an agent merged a PR with a failing check because it
+trusted `mergeable` without checking `mergeStateStatus`. Classified as serious.
 
-**Merge a PR ONLY when `mergeStateStatus === "CLEAN"`.** `mergeable ===
-"MERGEABLE"` alone is INSUFFICIENT — they report different concepts.
+## The three rails
 
-| Field | Meaning | Sufficient? |
+The diff decides the rail, never the author. `scripts/classify-diff.sh` reads `.keepwright/rails.conf`.
+
+| Rail | When | Merge | AI review |
+|---|---|---|---|
+| **express** | up to `max_files` files (3) and `max_lines` lines (150), no risk path | automatic on green CI | none |
+| **standard** | everything else with no risk path | automatic on green CI | none |
+| **gold** | touches a risk path: secrets, auth, payments, sending to a third party, infra, workflows, the gates themselves | automatic on green CI. The PR gets a notice after the merge with the rollback command ready | only when the PR has no verified contract |
+| **gold, proof path** (database migration) | a `proof` rule in the config | automatic only with the label `migration-ok`: someone proved it on a copy first, because it cannot be undone with code alone | as gold |
+
+Target: median of 10 minutes or less from opened to live on the express rail. `bash scripts/flow-measure.sh`
+shows it, per rail, from `gh` and the deploy log.
+
+## The contract (gold without the AI review)
+
+A gold PR may add `.keepwright/contracts/<name>.contract`: a strict type check, a schema validated at the
+border, and the test of the risk scenario, which must pass on the PR and **fail on the old code**.
+`scripts/contract-check.sh` verifies it by machine (the `Contract` job). A verified contract replaces the
+AI review: the proof is a check, not a reader's opinion. Gold without a contract keeps the review.
+A contract that does not verify turns the `Contract` check red, and the PR does not merge.
+
+## What the merge gate checks (`scripts/automerge-gate.sh`)
+
+1. PR open, from this repository (no forks), not a draft, without the `hold` label.
+2. A `proof` path needs its label.
+3. The head is the SHA the CI tested, and the merge is tied to it (`--match-head-commit`).
+4. Every check of the head is complete and green (the latest check of each name counts), the required checks
+   exist, and `mergeStateStatus` is `CLEAN`. UNSTABLE caused only by the merge job itself is accepted.
+5. The branch is up to date with the base. Behind: the job updates it (needs `AUTOMERGE_TOKEN`) and the CI of
+   the new head decides again.
+
+Anything that fails is a "skip" in the job log, never an error: the PR stays as it is. The job runs again
+when the CI, the review workflow or a label finishes, so the last one to finish wakes it up.
+
+**The policy is read from the default branch**, never from the PR being judged. A PR that edits the rails,
+the gate or the deploy hooks is judged by the version already merged, and those files are gold anyway.
+
+## Why our own gate and not `gh pr merge --auto`
+
+On a private repository without branch protection with required checks (GitHub Pro, or a public repository)
+`--auto` merges at once, without waiting for the CI. The gate checks the checks itself. If your protection
+requires the checks, `--auto` is a fine alternative: ask the setup which case you are in.
+
+## Holding a PR
+
+`gh pr edit <n> --add-label hold` (or open it as a draft). Removing the label gives the PR back to the merge.
+`gh variable set AUTOMERGE --body off` is the kill switch for the whole repository.
+
+## Setup details
+
+- `mode observe` in `.keepwright/rails.conf` makes the job decide and log without merging: a new rule starts
+  there and only acts after the log matches what you would have decided.
+- `AUTOMERGE_TOKEN` (optional PAT): a merge made by `GITHUB_TOKEN` triggers no `push` workflow, so without it the
+  job dispatches the deploy workflow by hand and cannot update a branch that is behind.
+
+## After the merge
+
+The merge starts the deploy (`.github/workflows/deploy-main.yml`, or a watcher for a runtime on a machine:
+`scripts/deploy-watch.sh`). `scripts/deploy.sh` restarts only what the diff touched, runs the health proof
+and, if it fails, puts the previous version back by itself. Back by hand: `bash scripts/deploy.sh --rollback`.
+Kept: squash history on the default branch, a backup before a deploy that touches data, and the health proof.
+
+## Manual merge (exception)
+
+`bash scripts/gh-pr-merge-safe.sh <PR> --squash --delete-branch` still refuses anything but `CLEAN`.
+Use it for a PR that was on `hold`. Bypass `{{PROJECT_UPPER}}_MERGE_UNSAFE=1` only with the owner's written
+sign-off in the PR body and a state that is provably fine.
+
+| mergeStateStatus | Meaning | Merge? |
 |---|---|---|
-| `mergeable: MERGEABLE` | No file conflict | ❌ NO |
-| `mergeStateStatus: CLEAN` | All checks passed, zero visible failure | ✅ YES |
-| `UNSTABLE` | Mergeable but a check is visibly failing | ❌ |
-| `BLOCKED` | Branch protection / missing approval | ❌ |
-| `BEHIND` | Rebase needed | ❌ |
-| `DIRTY` | Active conflict | ❌ |
-
-## Mandatory canonical wrapper
-
-Every Claude Code session OR manual terminal uses
-`scripts/gh-pr-merge-safe.sh` instead of `gh pr merge` directly.
-
-```bash
-bash scripts/gh-pr-merge-safe.sh 42 --squash --delete-branch
-```
-
-The wrapper: queries `mergeStateStatus`. If != CLEAN → lists `gh pr checks`
-+ exit 1. If == CLEAN → merges. `gh pr merge` directly = violation.
-
-Bypass: `{{PROJECT_UPPER}}_MERGE_UNSAFE=1` only with the owner's explicit
-sign-off documented in the commit/PR body and a context where the non-CLEAN
-state is provably OK.
-
-## Double gate (who decides the merge)
-
-### Gate 1 — executor (local Claude Code session)
-
-Investigates, implements, opens the PR. Local smoke green before the push.
-
-### Gate 2 — reviewer (Claude AI review in the GitHub Action)
-
-Posts an informational verdict: status + layers + findings + caveats +
-recommendation. **Branch protection does not block the merge — the verdict is
-input, not authorization.**
-
-### Final decision by tier
-
-| Tier | Content | Who triggers the merge |
-|---|---|---|
-| **S inert** | `docs/**`, `build-log.md`, `.planning/workstreams/**`, `.project-structure.md`, `.todos-report.md` | `pr-auto-merge.yml` autonomous (nothing deploys, no invariant is reached) |
-| **H** | everything else: code, CI, rules, root configs, speech, money | AI prepares, **1-line human go** |
-
-Tier H pattern: reviewer posts the verdict → executor reads it → runs
-`gh-pr-merge-safe.sh` → hands the owner a one-liner ("PR #N, no caveats,
-mergeState CLEAN, touches X, go?") → owner confirms → executor merges.
-
-`go`/`ok` confirms the merge of that already-prepared PR. It is not permanent
-authorization and does not cover commits.
+| `CLEAN` | All checks passed | yes |
+| `UNSTABLE` | A check is failing (or only the merge job is still running) | no, unless only the merge job |
+| `BLOCKED` | Branch protection or a missing approval | no |
+| `BEHIND` | Branch is behind the base | update, then the CI decides again |
+| `DIRTY` | Active conflict | no |
 
 ## Anti-pattern
 
-❌ `gh pr merge` without checking `mergeStateStatus`
-❌ `gh pr merge` directly without the wrapper
-❌ AI→AI loop merging Tier H without a human go
-❌ Tier S auto-merge when 1 file in the diff falls outside the allowlist
-❌ Bypass `{{PROJECT_UPPER}}_MERGE_UNSAFE=1` without documented sign-off
+❌ `gh pr merge` with a red or pending check, or with `--admin` to get past a protection
+❌ A merge that is not tied to the SHA the CI tested
+❌ Loosening the rails inside the PR that needs them loosened (the gate reads the policy from the default branch)
+❌ Putting `migration-ok` without the proof on a copy
+❌ Starting a new blocking rule enforced: it starts in observe mode and is measured first

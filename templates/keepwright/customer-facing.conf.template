@@ -1,0 +1,18 @@
+# keepwright:managed. Which files serve customers (an agent that answers on WhatsApp, a support bot, a public API
+# that calls a model). validate-no-subscription-login.ts reads this file.
+#
+# The rule: an agent that serves a customer uses an API key, routed through the AI Gateway so the cost per
+# conversation is measured. A Claude Code or Codex subscription login is for internal work only (a session,
+# a review, a PR, a team agent). Anthropic does not allow a product to pass third-party requests through a
+# subscription.
+#
+# mode observe   warn and exit 0 (a new rule starts here and blocks only after it was measured)
+# mode enforce   exit 1 on any signal
+# path <prefix>  a directory or file prefix, relative to the repo root; every text file under it is scanned
+# gateway <text> a string whose presence in the scanned files counts as the AI Gateway route (default: gateway.ai.cloudflare.com)
+mode observe
+gateway gateway.ai.cloudflare.com
+path customer-facing/
+path src/customer-facing/
+path src/atendimento/
+path workers/atendimento/

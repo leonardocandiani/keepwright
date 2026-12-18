@@ -14,6 +14,7 @@
 # the base branch, so a PR cannot loosen the rails it is judged by.
 #
 # Line formats (one per line, `#` starts a comment):
+#   mode observe|enforce
 #   max_files <n>
 #   max_lines <n>
 #   required_check <name>[,<name>...]   checks that must exist and be green on the PR head
@@ -23,6 +24,10 @@
 #   proof <word> <ERE>
 # Blank patterns are refused. A config with no risk or proof rule is refused:
 # without them gold is unreachable and every PR would look safe.
+
+# A new rule starts in observe mode: the merge job decides and logs "would merge" without acting, and
+# only acts after the log matches what you would have decided. The setup flips it to enforce when you say so.
+mode observe
 
 max_files 3
 max_lines 150
@@ -38,4 +43,4 @@ risk payments (^|/)[^/]*(payment|billing|checkout|invoice|stripe|pagamento|cobra
 risk third-party-send (^|/)(send|sender|outbound|notify|notifications?|webhooks?-out|messaging|mailer|email)s?/|(^|/)[^/]*(sender|mailer)[^/]*\.[a-z]+$
 risk infra (^|/)(infra|infrastructure|terraform|k8s|kubernetes|helm|deploy|docker|ansible|pulumi)/|(^|/)(Dockerfile|docker-compose[^/]*\.ya?ml|[^/]*\.tf)$
 risk workflows ^\.github/(workflows|actions)/|^\.github/CODEOWNERS$
-risk own-gates ^(scripts/(validators|hooks)/|scripts/(classify-diff|automerge|automerge-gate|deploy|deploy-watch|gh-pr-merge-safe|flow-measure)[^/]*$|lefthook\.yml$|\.claude/(settings[^/]*\.json|hooks/|rules/07-safe-merge\.md$)|\.keepwright/(rails\.conf|deploy\.conf\.sh)$)
+risk own-gates ^(scripts/(validators|hooks)/|scripts/(classify-diff|automerge|automerge-gate|deploy|deploy-watch|gh-pr-merge-safe|flow-measure|contract-check)[^/]*$|lefthook\.yml$|\.claude/(settings[^/]*\.json|hooks/|rules/07-safe-merge\.md$)|\.keepwright/(rails\.conf|deploy\.conf\.sh|customer-facing\.conf)$)

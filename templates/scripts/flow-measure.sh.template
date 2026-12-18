@@ -62,6 +62,10 @@ collect() {
   fi
   wf="${DEPLOY_WORKFLOW:-deploy-main.yml}"
   runs="$(gh run list -R "$REPO" --workflow "$wf" --status success --limit 200 --json updatedAt 2>/dev/null | jq '[.[].updatedAt]')" || runs="[]"
+  if [ "$runs" = "[]" ] || [ -z "$runs" ]; then
+    # A stack deploy workflow (deploy.yml, for example Cloudflare Workers) is the live event when there is no deploy-main.
+    runs="$(gh run list -R "$REPO" --workflow deploy.yml --status success --limit 200 --json updatedAt 2>/dev/null | jq '[.[].updatedAt]')" || runs="[]"
+  fi
   [ -n "$runs" ] || runs="[]"
   jq -n --argjson prs "$prs" --argjson ci "$ci" --argjson d1 "$deploys" --argjson d2 "$runs" '{
     prs: [$prs[] | . as $p | {number, created_at: .createdAt, merged_at: .mergedAt,

@@ -68,8 +68,10 @@ validator needs no declaration either: drop a `validate-*.ts` in
   **derived rules** mined from the repo itself (design + voice).
 - **GitHub Actions** — CI (typecheck/lint/validators), AI PR auto-review (calls
   the versioned `/pr-review` skill, advisory + deterministic publish + retry +
-  fallback), `@claude` mention, safe auto-merge (Tier-S only), and a stack-picked
-  deploy workflow. Self-hosted runner option keeps CI minutes at zero.
+  fallback, run on the gold rail only), `@claude` mention, an automatic merge on a
+  green CI through three rails picked by the diff (express, standard, gold), a deploy
+  the merge starts (health proof, automatic rollback), and a stack-picked deploy
+  workflow. CI runs on hosted runners by default; a self-hosted pool needs a written reason.
 - **Validators** (`scripts/validators/`) — anti-secrets, CLAUDE.md equalization,
   epistemic hierarchy, webhook-active, empirical-proof, plus project-specific ones.
 - **Hooks** (lefthook) + portable generators.
@@ -96,9 +98,10 @@ to is *its own*, not a generic ideal.
 - **Epistemic hierarchy P1–P5** — a reported symptom (P1) outranks prod logs (P2),
   DB state (P3), code (P4), abstract analysis (P5). P5 never refutes P1.
 - **Equalization** — every rule has a CLAUDE.md pointer; a validator enforces it.
-- **Safe merge** — double gate; Tier-S inert changes auto-merge, everything else
-  is human. AI review is **advisory**, never a hard gate (it can 401 on workflow-
-  touching PRs by design); the real gates are validators + typecheck + CODEOWNERS.
+- **Safe merge**: the diff picks the rail (express, standard, gold) and a green CI
+  merges on every rail, tied to the tested SHA; gold gets a notice and a rollback,
+  a migration waits for its proof label. AI review is **advisory** and runs on gold only; the
+  real gates are validators + typecheck + the merge gate. The policy is read from the default branch.
 - **Empirical proof before "done"** — runtime evidence, not inference.
 - **No AI attribution** in commits; the maintainer is the author.
 

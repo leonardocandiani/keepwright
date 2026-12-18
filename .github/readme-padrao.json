@@ -30,8 +30,8 @@
   "what": {
     "product": "Claude Code plugin for engineering quality architecture",
     "installs": "CLAUDE.md constitution · rules/ · validators · git hooks · GitHub Actions",
-    "ci": "CI, AI PR review, @claude mention, safe auto-merge (human-gated for code)",
-    "keeps": "/keepwright:audit, :review, :tidy, :overhaul against derived patterns",
+    "ci": "CI, merge rails (express, standard, gold), automatic merge on green CI, AI review on gold only, continuous deploy with rollback",
+    "keeps": "/keepwright:audit, :review, :tidy, :overhaul, :flow against derived patterns",
     "derives": "multi-agent workflows mine your design and writing-voice patterns",
     "runtime": "bun or Node 18+ (npx tsx); hooks in bash; macOS and Linux (WSL on Windows)",
     "auth": "OAuth token from the macOS Keychain, set as a repo secret",

@@ -1,0 +1,98 @@
+#!/usr/bin/env bun
+/**
+ * validate-no-subscription-login.ts
+ *
+ * An agent that serves customers must use an API key, routed through the AI Gateway so the cost per
+ * conversation is measured. A Claude Code or Codex subscription login is for internal work only, and a
+ * product may not pass third-party requests through a subscription.
+ *
+ * Scans the files listed in .keepwright/customer-facing.conf for signs of a subscription login:
+ *   - CLAUDE_CODE_OAUTH_TOKEN, or an OAuth credential of the Claude Code CLI
+ *   - the path ~/.claude (credentials, settings) or .claude.json
+ *   - `claude -p` / `claude --print` (the CLI in a script)
+ *   - the Agent SDK (@anthropic-ai/claude-agent-sdk, claude-code) with neither ANTHROPIC_API_KEY nor the
+ *     AI Gateway route anywhere in the scanned files
+ *
+ * Starts in `mode observe` (warns, exit 0). `mode enforce` exits 1. No config file = nothing to check.
+ */
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+const CONF = process.env.CUSTOMER_FACING_CONF ?? ".keepwright/customer-facing.conf";
+const ROOT = process.env.KW_ROOT ?? ".";
+const TEXT = /\.(ts|tsx|js|jsx|mjs|cjs|json|jsonc|toml|ya?ml|sh|env|md)$/i;
+const SKIP = new Set(["node_modules", ".git", "dist", ".wrangler"]);
+
+if (!existsSync(CONF)) {
+  console.log("validate-no-subscription-login: no .keepwright/customer-facing.conf, nothing to check.");
+  process.exit(0);
+}
+
+let mode = "observe";
+let gateway = "gateway.ai.cloudflare.com";
+const paths: string[] = [];
+for (const raw of readFileSync(CONF, "utf-8").split("\n")) {
+  const line = raw.trim();
+  if (!line || line.startsWith("#")) continue;
+  const [key, ...rest] = line.split(/\s+/);
+  const val = rest.join(" ");
+  if (key === "mode") mode = val;
+  else if (key === "gateway" && val) gateway = val;
+  else if (key === "path" && val) paths.push(val);
+}
+if (mode !== "observe" && mode !== "enforce") {
+  console.error(`validate-no-subscription-login: unknown mode "${mode}" in ${CONF} (observe or enforce)`);
+  process.exit(2);
+}
+
+function walk(rel: string, out: string[]): void {
+  const abs = join(ROOT, rel);
+  if (!existsSync(abs)) return;
+  const st = statSync(abs);
+  if (st.isFile()) {
+    if (TEXT.test(rel)) out.push(rel);
+    return;
+  }
+  for (const name of readdirSync(abs)) {
+    if (!SKIP.has(name)) walk(join(rel, name), out);
+  }
+}
+
+const files: string[] = [];
+for (const p of paths) walk(p.replace(/\/+$/, ""), files);
+
+const HARD: [RegExp, string][] = [
+  [/CLAUDE_CODE_OAUTH_TOKEN/, "uses CLAUDE_CODE_OAUTH_TOKEN (a subscription token)"],
+  [/sk-ant-oat/, "carries an OAuth-style Anthropic token"],
+  [/~\/\.claude|\.claude\/\.credentials|\.claude\.json|\$HOME\/\.claude|homedir\(\)[^\n]{0,40}\.claude/, "reads the Claude Code home (~/.claude)"],
+  [/\bclaude\s+(-p|--print)\b/, "runs the Claude Code CLI (`claude -p`) in a script"],
+];
+const SDK = /@anthropic-ai\/claude-(agent-sdk|code)|claude-agent-sdk|from\s+["']claude_agent_sdk["']/;
+
+let corpus = "";
+const findings: string[] = [];
+for (const f of files) {
+  const text = readFileSync(join(ROOT, f), "utf-8");
+  corpus += text + "\n";
+  for (const [re, why] of HARD) if (re.test(text)) findings.push(`${f}: ${why}`);
+}
+const hasKey = /ANTHROPIC_API_KEY/.test(corpus);
+const hasGateway = corpus.includes(gateway);
+for (const f of files) {
+  if (SDK.test(readFileSync(join(ROOT, f), "utf-8")) && !hasKey && !hasGateway) {
+    findings.push(`${f}: uses the Agent SDK with neither ANTHROPIC_API_KEY nor the AI Gateway route (${gateway})`);
+  }
+}
+
+if (files.length === 0) {
+  console.log(`validate-no-subscription-login: no files under the customer-facing paths (${paths.join(", ")}), nothing to check.`);
+  process.exit(0);
+}
+if (findings.length === 0) {
+  console.log(`validate-no-subscription-login: ${files.length} customer-facing file(s), no subscription login signal.`);
+  process.exit(0);
+}
+const tag = mode === "enforce" ? "FAIL" : "OBSERVE (not blocking)";
+console.error(`validate-no-subscription-login ${tag}: a customer-facing agent must use an API key through the AI Gateway.`);
+for (const x of findings) console.error(`  - ${x}`);
+process.exit(mode === "enforce" ? 1 : 0);

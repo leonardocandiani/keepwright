@@ -52,8 +52,8 @@ Catalogued after {{INCIDENT_DATE}}. {{ROOT_CAUSE_SHORT}}.
 
 ### 3.3. Approval
 
-- `mergeStateStatus: CLEAN` required
-- The `scripts/gh-pr-merge-safe.sh` wrapper is the only path
+- `mergeStateStatus: CLEAN` required (the merge job and `scripts/gh-pr-merge-safe.sh` both refuse anything else)
+- This review runs on the gold rail only, and only when the PR has no verified contract (`.keepwright/contracts/*.contract`). It is advisory: the merge job does not wait for a human, so a finding that must stop the merge has to be a failing check, not a comment.
 
 ### 3.4. This repo's own derived patterns
 
@@ -166,8 +166,8 @@ Canonical flow per change:
 4. **PR opened:** `.github/PULL_REQUEST_TEMPLATE.md` filled in (layers touched, E2E smoke, cataloguing).
 5. **Automatic heuristics:** `pr-auto-review.yml` job 1 comments on touched files + checks banned terms + validates hierarchy + validates webhook.
 6. **Claude AI review:** comments an APPROVED / APPROVED WITH CAVEATS / REJECTED verdict on the PR (§8 format).
-7. **Human approval:** the maintainer (CODEOWNERS) reads the verdict + caveats and decides.
-8. **Merge:** ONLY via the `scripts/gh-pr-merge-safe.sh <PR>` wrapper (checks `mergeStateStatus: CLEAN` first — double gate).
+7. **Notice, not approval:** a gold PR merges on a green CI and the maintainer gets the notice after the merge, with the rollback command. Put the `hold` label on a PR you want to read first.
+8. **Merge:** automatic on a green CI (`pr-auto-merge.yml`, tied to the tested SHA); `scripts/gh-pr-merge-safe.sh <PR>` for the manual case.
 9. **Post-merge:** cataloguing (`docs/lessons/L-XXX-*.md` if applicable + a chronological entry in `build-log.md`).
 
 ---
@@ -230,7 +230,7 @@ A descriptive doc treated as a validated implementation is the most dangerous fa
 - `.claude/rules/04-pr-flow.md` — full PR flow
 - `.claude/rules/05-lesson-cataloging.md` — where/how to catalogue
 - `.claude/rules/06-parallel-workstreams.md` — `.planning/workstreams/` workflow
-- `.claude/rules/07-safe-merge.md` — double gate + `mergeStateStatus`
+- `.claude/rules/07-safe-merge.md`: rails, merge gate, deploy and rollback
 - `docs/lessons/L-XXX-*.md` — catalogued lessons (growing folder)
 - `docs/reference-cases/YYYY-MM-DD-*.md` — empirical founding cases
 - `build-log.md` — raw append-only chronology

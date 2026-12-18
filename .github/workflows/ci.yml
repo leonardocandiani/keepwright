@@ -196,6 +196,23 @@ jobs:
             "templates/hooks/gen-project-structure.ts.template"
             "templates/hooks/gen-todos-report.ts.template"
             "templates/scripts/gh-pr-merge-safe.sh.template"
+            "templates/scripts/classify-diff.sh.template"
+            "templates/scripts/automerge.sh.template"
+            "templates/scripts/automerge-gate.sh.template"
+            "templates/scripts/deploy.sh.template"
+            "templates/scripts/deploy-watch.sh.template"
+            "templates/scripts/flow-measure.sh.template"
+            "templates/scripts/contract-check.sh.template"
+            "templates/keepwright/rails.conf.template"
+            "templates/keepwright/deploy.conf.sh.template"
+            "templates/keepwright/customer-facing.conf.template"
+            "templates/keepwright/runner/runner.md.template"
+            "templates/workflows/deploy-main.yml.template"
+            "templates/workflows/deploy/cloudflare-workers.yml.template"
+            "templates/validators/validate-no-subscription-login.ts.template"
+            "templates/cloudflare/README.md"
+            "templates/cloudflare/ai-app/README.md"
+            "commands/flow.md"
             "templates/scripts/setup-oauth-secret.sh.template"
             "templates/scripts/setup-self-hosted-runner.sh.template"
             "templates/scripts/seed-labels.sh.template"
@@ -366,6 +383,27 @@ jobs:
           fi
           cp /tmp/patterns.bak scripts/validators/secret-patterns.ere
           echo "the installed scanner blocks a planted credential and refuses to run empty"
+
+      - name: The fast flow is installed and its tests pass
+        run: |
+          set -e
+          for f in scripts/classify-diff.sh scripts/automerge.sh scripts/automerge-gate.sh scripts/deploy.sh \
+                   scripts/deploy-watch.sh scripts/flow-measure.sh scripts/contract-check.sh \
+                   .keepwright/rails.conf .keepwright/deploy.conf.sh .keepwright/customer-facing.conf \
+                   .github/workflows/deploy-main.yml scripts/validators/validate-no-subscription-login.ts; do
+            test -f "/tmp/green/$f" || { echo "the fast flow is missing $f"; exit 1; }
+          done
+          grep -q '^mode observe' /tmp/green/.keepwright/rails.conf || { echo "rails.conf must ship in observe mode"; exit 1; }
+          sudo apt-get install -y -qq jq shellcheck > /dev/null
+          bash tests/run.sh
+
+      - name: Rendered workflows pass actionlint
+        run: |
+          set -e
+          bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          cd /tmp/green/.github/workflows
+          # The fast-flow workflows only: older templates carry findings that predate this check.
+          "$OLDPWD/actionlint" -color -ignore 'SC2086' pr-auto-merge.yml deploy-main.yml pr-auto-review.yml
 
       - name: Applying twice changes nothing
         run: |

@@ -17,7 +17,7 @@ if command -v bun >/dev/null; then RUN=(bun); else RUN=(npx tsx); fi
 "${RUN[@]}" "$ROOT/scripts/apply.ts" "$SCRATCH/config.json" --repo-path "$KW_REPO" > "$SCRATCH/apply.json" || { echo "apply failed"; exit 1; }
 
 FAILED=0
-NAMES=("$@"); [ ${#NAMES[@]} -gt 0 ] || NAMES=(classify gate deploy measure contract audit)
+NAMES=("$@"); [ ${#NAMES[@]} -gt 0 ] || NAMES=(classify gate automerge deploy measure contract audit subscription)
 for t in "${NAMES[@]}"; do
   bash "$ROOT/tests/$t.test.sh" || FAILED=1
 done

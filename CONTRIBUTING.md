@@ -30,6 +30,7 @@ under `templates/`, then test by installing the plugin and running
 ├── CHANGELOG.md           # versioned history
 ├── CONTRIBUTING.md         # this file
 ├── LICENSE                # MIT
+├── tests/                 # shell tests, run against an installed copy: bash tests/run.sh
 └── templates/             # everything the plugin installs
     ├── CLAUDE.md.template
     ├── settings.json.template
@@ -38,6 +39,7 @@ under `templates/`, then test by installing the plugin and running
     ├── rules/             # structured rules
     ├── agents/
     ├── workflows/         # CI + auto-review + auto-merge + deploys
+    ├── keepwright/        # project policy and hooks (.keepwright/rails.conf, deploy.conf.sh)
     ├── validators/
     ├── hooks/
     └── scripts/
@@ -85,6 +87,14 @@ Accepted types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`,
 - Create `templates/validators/<name>.ts.template`.
 - Document what it checks in the README.
 - Update CHANGELOG.
+
+### Changing a script of the fast flow
+
+- Edit `templates/scripts/<name>.sh.template` (plain bash 3.2, no `mapfile`, no associative arrays).
+- Run `bash tests/run.sh` (it applies the templates into a scratch repo, then tests the installed scripts) and
+  `shellcheck -s bash` on the template.
+- A rule of the rails changes in `templates/keepwright/rails.conf.template`, with a case in `tests/classify.test.sh`.
+- A new rule that can block starts in `mode observe`.
 
 ## PR principles
 
