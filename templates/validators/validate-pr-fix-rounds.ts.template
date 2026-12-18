@@ -21,25 +21,29 @@ import { readFileSync } from "node:fs";
 
 const MAX_ROUNDS = 3;
 const SECTION = /^#{1,6}\s*(n[aã]o resolvido|unresolved)\b[^\n]*$/i;
-const NONE_ITEM = /^(nenhum|nenhuma|none|n\/a|-|nada)\b[^\n]{0,20}$/i;
+const NONE_ITEM = /^(?:nenhum|nenhuma|none|n\/a|nada|-)(?:\s+(?:achados?|itens?|pendente|pendentes|em aberto|a declarar|findings?|left))?\.?$/i;
 const CLEAN_WORDS = /\b(?:limp[oa]s?|clean(?![\s-]?up)|(?:sem|zero|nenhum)\s+(?:\S+\s+)?achados?|no\s+(?:\S+\s+)?findings|all clear)\b/gi;
+const TOOL_CONTEXT = /\b(typecheck|tsc|lint|tests?|build|ci|validators?)\b/i;
 const NEGATION = /\b(n[aã]o|not|nem|isn't|aren't)\b/i;
-const ROUND = /\b(?:rodadas?|rounds?)\b[\s:#]*(\d+(?:\s*(?:,|e|and|&)\s*\d+)*)|\b(\d+)\s*(?:a|ª|º)?\s+(?:rodada|round)\b/gi;
+const ROUND = /\b(?:rodadas?|rounds?)\b[ \t:#]{0,3}(\d{1,2}(?:[ \t]{0,2}(?:,|e|and|&)[ \t]{0,2}\d{1,2}){0,5})\b(?![-\/.]\d)|\b(\d{1,2})[ \t]{0,1}(?:a|ª|º)[ \t]{1,2}(?:rodada|round)\b/gi;
 
 type Verdict = { ok: boolean; problems: string[] };
 
 function claimsClean(text: string): boolean {
   return text.split(/(?<=[.!?\n;])/).some((sentence) => {
     for (const m of sentence.matchAll(CLEAN_WORDS)) {
-      if (!NEGATION.test(sentence.slice(0, m.index))) return true;
+      const before = sentence.slice(0, m.index).trim().split(/\s+/).slice(-3).join(" ");
+      if (!NEGATION.test(before) && !TOOL_CONTEXT.test(sentence)) return true;
     }
     return false;
   });
 }
 
 function checkBody(raw: string): Verdict {
-  const body = raw.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
-  const rounds = [...body.matchAll(ROUND)].flatMap((m) => (m[1] ?? m[2]).match(/\d+/g)!.map(Number));
+  const noComments = raw.replace(/<!--[\s\S]*?-->/g, "");
+  const body = noComments.replace(/\/keepwright:clean/g, "").replace(/(?<!`)`[^`\n]+`(?!`)/g, "");
+  const prose = body.replace(/```[\s\S]*?```/g, "");
+  const rounds = [...prose.matchAll(ROUND)].flatMap((m) => (m[1] ?? m[2]).match(/\d+/g)!.map(Number));
   if (rounds.length === 0) return { ok: true, problems: [] };
 
   const problems: string[] = [];
@@ -55,15 +59,25 @@ function checkBody(raw: string): Verdict {
 
   const outside: string[] = [];
   const open: string[] = [];
+  let sectionLevel = 0;
   let inSection = false;
+  let inFence = false;
   for (const l of lines) {
-    if (/^#{1,6}\s/.test(l.trim())) inSection = SECTION.test(l.trim());
-    else if (inSection) {
-      const item = l.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/[*_]/g, "").trim();
-      if (item && !NONE_ITEM.test(item)) open.push(item);
-      continue;
+    const t = l.trim();
+    const isFence = t.startsWith("```");
+    if (isFence) { inFence = !inFence; continue; }
+    if (!inFence && /^#{1,6}\s/.test(t)) {
+      const level = t.match(/^#+/)![0].length;
+      if (SECTION.test(t)) { inSection = true; sectionLevel = level; continue; }
+      if (!inSection || level <= sectionLevel) inSection = false;
+      else continue;
     }
-    if (!inSection) outside.push(l);
+    if (inSection) {
+      const item = t.replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/[*_]/g, "").trim();
+      if (item && !NONE_ITEM.test(item)) open.push(item);
+    } else if (!inFence) {
+      outside.push(l);
+    }
   }
 
   if (open.length > 0 && claimsClean(outside.join("\n"))) {
