@@ -20,15 +20,26 @@
 import { readFileSync } from "node:fs";
 
 const MAX_ROUNDS = 3;
-const SECTION = /^#{1,6}\s*(n[aã]o resolvido|unresolved)\s*$/i;
-const NONE_ITEM = /^(nenhum|nenhuma|none|n\/a|-|nada)\.?$/i;
-const CLEAN_CLAIM = /(?<!(?:n[aã]o|not|nem|isn't)\s+(?:\S+\s+)?)(?<!un)\b(limpo|clean|sem achados|zero achados|no findings)\b/i;
+const SECTION = /^#{1,6}\s*(n[aã]o resolvido|unresolved)\b[^\n]*$/i;
+const NONE_ITEM = /^(nenhum|nenhuma|none|n\/a|-|nada)\b[^\n]{0,20}$/i;
+const CLEAN_WORDS = /\b(?:limp[oa]s?|clean(?![\s-]?up)|(?:sem|zero|nenhum)\s+(?:\S+\s+)?achados?|no\s+(?:\S+\s+)?findings|all clear)\b/gi;
+const NEGATION = /\b(n[aã]o|not|nem|isn't|aren't)\b/i;
+const ROUND = /\b(?:rodadas?|rounds?)\b[\s:#]*(\d+(?:\s*(?:,|e|and|&)\s*\d+)*)|\b(\d+)\s*(?:a|ª|º)?\s+(?:rodada|round)\b/gi;
 
 type Verdict = { ok: boolean; problems: string[] };
 
+function claimsClean(text: string): boolean {
+  return text.split(/(?<=[.!?\n;])/).some((sentence) => {
+    for (const m of sentence.matchAll(CLEAN_WORDS)) {
+      if (!NEGATION.test(sentence.slice(0, m.index))) return true;
+    }
+    return false;
+  });
+}
+
 function checkBody(raw: string): Verdict {
   const body = raw.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
-  const rounds = [...body.matchAll(/\b(?:rodada|round)\s+(\d+)\b/gi)].map((m) => Number(m[1]));
+  const rounds = [...body.matchAll(ROUND)].flatMap((m) => (m[1] ?? m[2]).match(/\d+/g)!.map(Number));
   if (rounds.length === 0) return { ok: true, problems: [] };
 
   const problems: string[] = [];
@@ -44,19 +55,18 @@ function checkBody(raw: string): Verdict {
 
   const outside: string[] = [];
   const open: string[] = [];
-  if (start !== -1) {
-    let end = lines.length;
-    for (let i = start + 1; i < lines.length; i++) if (/^#{1,6}\s/.test(lines[i])) { end = i; break; }
-    lines.forEach((l, i) => { if (i < start || i >= end) outside.push(l); });
-    for (const l of lines.slice(start + 1, end)) {
-      const item = l.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
+  let inSection = false;
+  for (const l of lines) {
+    if (/^#{1,6}\s/.test(l.trim())) inSection = SECTION.test(l.trim());
+    else if (inSection) {
+      const item = l.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/[*_]/g, "").trim();
       if (item && !NONE_ITEM.test(item)) open.push(item);
+      continue;
     }
-  } else {
-    outside.push(...lines);
+    if (!inSection) outside.push(l);
   }
 
-  if (open.length > 0 && CLEAN_CLAIM.test(outside.join("\n"))) {
+  if (open.length > 0 && claimsClean(outside.join("\n"))) {
     problems.push(`the body says it is clean but \`## Não resolvido\` lists ${open.length} open item(s)`);
   }
   return { ok: problems.length === 0, problems };
@@ -68,7 +78,12 @@ function checkBody(raw: string): Verdict {
   let body = process.env.PR_BODY || "";
   if (i !== -1) {
     if (!argv[i + 1]) { console.error("error: --body-file needs a path"); process.exit(2); }
-    body = readFileSync(argv[i + 1], "utf8");
+    try {
+      body = readFileSync(argv[i + 1], "utf8");
+    } catch {
+      console.error(`error: cannot read ${argv[i + 1]}`);
+      process.exit(2);
+    }
   }
   if (!body.trim()) {
     console.log("[validate-pr-fix-rounds] SKIP: no PR_BODY (pre-push has no PR yet).");

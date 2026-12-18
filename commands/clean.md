@@ -23,7 +23,7 @@ stays read-only in CI.
 1. **Reviewer, never the implementer.** Pick one, in this order:
    - the `autoreview` skill with an engine that is not the one that wrote the diff
      (`autoreview --mode branch --base <base> --engine <other>`), when it is installed;
-   - otherwise a read-only subagent (`Agent`, `subagent_type: "reviewer"` or `keepwright:design-auditor`, a fresh context that did
+   - otherwise a read-only subagent (`Agent` with a read-only reviewer type such as `reviewer`, or `general-purpose` told not to edit; a fresh context that did
      not write the diff, on a different model when one is available) told to run the `pr-review` procedure on `git diff <base>...HEAD`.
    Both run on the logged-in subscription (Claude Code or Codex login). Never use an API key or a paid service.
 2. **Triage each finding** against the real code: accept it only when the current diff introduces it. A
@@ -47,17 +47,21 @@ Add the record to the PR body, before `gh pr create` / `gh pr edit --body`:
 - src/pay/retry.ts:42 retry sem teto (fora do escopo deste PR)
 ```
 
-Rules, enforced by the validator:
+Rules:
 
-- Any "rodada N" needs a `## Não resolvido` section. When nothing is left, write `Nenhum` under it.
-- One open finding per line, with file and line.
-- Never write "limpo" or "clean" while that section lists an item.
+- Any "rodada N" needs a `## Não resolvido` section. Write `Nenhum` under it when nothing is left.
+- Never write "limpo", "clean", "sem achados" or "no findings" in the body while that section lists an item. Say
+  "N itens em aberto" instead.
 - Never mention a round above 3.
 
-Check the body before publishing: `bun scripts/validators/validate-pr-fix-rounds.ts --body-file <file>`. CI runs the
+Convention, not checked by a machine: one open finding per line, with file and line; each accepted finding had a
+test that failed first.
+
+After `gh pr edit --body` the CI check does not rerun by itself (the workflow has no `edited` trigger): push or
+reopen to get a fresh run. Check the body before publishing: `bun scripts/validators/validate-pr-fix-rounds.ts --body-file <file>`. CI runs the
 same check on every PR (`PR_BODY`).
 
 ## Limits
 
-The reviewer's output is advisory and is itself unproven. "Clean" means the last review round raised nothing
-that was accepted, never that the diff is correct: the repo's tests and the empirical proof still decide.
+The reviewer's output is advisory and is itself unproven. Say "no accepted findings in the last round",
+and only when nothing is left open; it never means that the diff is correct: the repo's tests and the empirical proof still decide.
