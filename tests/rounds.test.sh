@@ -51,6 +51,14 @@ has "a missing --body-file is a usage error" "exit=2" "$("${RUN[@]}" "$V" --body
 has "an item starting with 'Nada' is still an open item" "open item" "$(check $'Rodada 3: limpo.\n\n## Não resolvido\n- Nada resolvido no item 3\n- Nenhum fix para o bug 3')"
 has "'5 rounds de benchmark' is not a fix round" "exit=0" "$(check $'Fiz 5 rounds de benchmark e 100 round trips.')"
 has "'rodada 2026-12' is not a fix round" "exit=0" "$(check $'Ver rodada 2026-12 do changelog.')"
+has "'Rodada 1/3' is a fix round" "no \`## Não resolvido\` section" "$(check $'Rodada 1/3: 2 achados corrigidos.')"
+has "'Rodadas 1-4' is above the limit" "above the limit of 3" "$(check $'Rodadas 1-4 feitas.\n\n## Não resolvido\nNenhum')"
+has "'Rodada nº 4' is above the limit" "above the limit of 3" "$(check $'Rodada nº 4 feita.\n\n## Não resolvido\nNenhum')"
+has "'limpo, CI verde' with an open item is rejected" "open item" "$(check $'Rodada 2: limpo, CI verde.\n\n## Não resolvido\n- a.ts:1 x')"
+has "'não há nenhum achado' with an open item is rejected" "open item" "$(check $'Rodada 2: não há nenhum achado.\n\n## Não resolvido\n- a.ts:1 x')"
+has "a Não resolvido header inside a fence is not a section" "no \`## Não resolvido\` section" "$(check $'Rodada 1: ok.\n\n```\n## Não resolvido\nNenhum\n```')"
+has "an item that is only inline code is open" "open item" "$(check $'Rodada 2: limpo.\n\n## Não resolvido\n- `src/a.ts:10`')"
+has "a one-line fence does not swallow the body" "open item" "$(check $'```x``` nota\nRodada 1: limpo.\n\n## Não resolvido\n- bug')"
 has "'typecheck clean' is not a clean claim" "exit=0" "$(check $'Rodada 2: corrigi. typecheck clean.\n\n## Não resolvido\n- a.ts:1 x')"
 has "the command name is not a clean claim" "exit=0" "$(check $'Rodada 2. Rodei /keepwright:clean.\n\n## Não resolvido\n- a.ts:1 x')"
 has "an HTML comment under the section is not an item" "exit=0" "$(check $'Rodada 3: limpo.\n\n## Não resolvido\n<!-- liste aqui -->\nNenhum')"
@@ -58,7 +66,7 @@ has "an HTML comment is not a round" "exit=0" "$(check $'<!-- Rodada 5 -->\nok')
 has "a subtitle does not end the section" "open item" "$(check $'Rodada 3: limpo.\n\n## Não resolvido\n### Itens\n- bug X')"
 has "a fenced list under the section counts" "open item" "$(check $'Rodada 3: limpo.\n\n## Não resolvido\n```\n- bug X\n```')"
 has "'não foi fácil mas está limpo' is a clean claim" "open item" "$(check $'Rodada 3: não foi fácil mas está limpo.\n\n## Não resolvido\n- bug X')"
-BIG="$W/big.md"; { printf '1'; head -c 60000 /dev/zero | tr '\0' ' '; printf 'x'; } > "$BIG"
+BIG="$W/big.md"; { printf 'Rodada 1'; head -c 60000 /dev/zero | tr '\0' ' '; printf 'x'; } > "$BIG"
 T0=$(date +%s); "${RUN[@]}" "$V" --body-file "$BIG" >/dev/null 2>&1; T1=$(date +%s)
 eq "60 thousand spaces after a digit parse in under 2 seconds" 1 "$([ $((T1 - T0)) -lt 2 ] && echo 1 || echo 0)"
 finish rounds

@@ -23,61 +23,63 @@ const MAX_ROUNDS = 3;
 const SECTION = /^#{1,6}\s*(n[aã]o resolvido|unresolved)\b[^\n]*$/i;
 const NONE_ITEM = /^(?:nenhum|nenhuma|none|n\/a|nada|-)(?:\s+(?:achados?|itens?|pendente|pendentes|em aberto|a declarar|findings?|left))?\.?$/i;
 const CLEAN_WORDS = /\b(?:limp[oa]s?|clean(?![\s-]?up)|(?:sem|zero|nenhum)\s+(?:\S+\s+)?achados?|no\s+(?:\S+\s+)?findings|all clear)\b/gi;
-const TOOL_CONTEXT = /\b(typecheck|tsc|lint|tests?|build|ci|validators?)\b/i;
+const TOOL_WORD = /^(typecheck|tsc|lint|tests?|build|ci|validators?)$/i;
 const NEGATION = /\b(n[aã]o|not|nem|isn't|aren't)\b/i;
-const ROUND = /\b(?:rodadas?|rounds?)\b[ \t:#]{0,3}(\d{1,2}(?:[ \t]{0,2}(?:,|e|and|&)[ \t]{0,2}\d{1,2}){0,5})\b(?![-\/.]\d)|\b(\d{1,2})[ \t]{0,1}(?:a|ª|º)[ \t]{1,2}(?:rodada|round)\b/gi;
+const ROUND = /\b(?:rodadas?|rounds?)\b[ \t:#]{0,3}(?:n[ºo.]{1,2}[ \t]{0,2})?(\d{1,2}(?:[ \t]{0,2}(?:,|e|and|&|\/|-)[ \t]{0,2}\d{1,2}){0,5})\b|\b(\d{1,2})[ \t]{0,1}(?:a|ª|º)[ \t]{1,2}(?:rodada|round)\b/gi;
 
 type Verdict = { ok: boolean; problems: string[] };
 
 function claimsClean(text: string): boolean {
   return text.split(/(?<=[.!?\n;])/).some((sentence) => {
     for (const m of sentence.matchAll(CLEAN_WORDS)) {
-      const before = sentence.slice(0, m.index).trim().split(/\s+/).slice(-3).join(" ");
-      if (!NEGATION.test(before) && !TOOL_CONTEXT.test(sentence)) return true;
+      const tokens = sentence.slice(0, m.index).trim().split(/\s+/).filter(Boolean);
+      const word = m[0].toLowerCase();
+      const negatable = /^(limp|clean|all)/.test(word);
+      if (negatable && NEGATION.test(tokens.slice(-3).join(" "))) continue;
+      if (word.startsWith("clean") && tokens.length > 0 && TOOL_WORD.test(tokens[tokens.length - 1])) continue;
+      return true;
     }
     return false;
   });
 }
 
 function checkBody(raw: string): Verdict {
-  const noComments = raw.replace(/<!--[\s\S]*?-->/g, "");
-  const body = noComments.replace(/\/keepwright:clean/g, "").replace(/(?<!`)`[^`\n]+`(?!`)/g, "");
-  const prose = body.replace(/```[\s\S]*?```/g, "");
-  const rounds = [...prose.matchAll(ROUND)].flatMap((m) => (m[1] ?? m[2]).match(/\d+/g)!.map(Number));
-  if (rounds.length === 0) return { ok: true, problems: [] };
-
-  const problems: string[] = [];
+  const body = raw.replace(/<!--[\s\S]*?-->/g, "").replace(/\/keepwright:clean/g, "");
   const lines = body.split("\n");
-  const start = lines.findIndex((l) => SECTION.test(l.trim()));
-  if (start === -1) {
-    problems.push("the body mentions a round but has no `## Não resolvido` section (write `Nenhum` under it when nothing is left)");
-  }
-  const highest = Math.max(...rounds);
-  if (highest > MAX_ROUNDS) {
-    problems.push(`round ${highest} is above the limit of ${MAX_ROUNDS}: stop at ${MAX_ROUNDS} and list the rest under \`## Não resolvido\``);
-  }
-
+  const isFence = (t: string) => t.startsWith("```") && !t.slice(3).includes("```");
   const outside: string[] = [];
   const open: string[] = [];
+  let hasSection = false;
   let sectionLevel = 0;
   let inSection = false;
   let inFence = false;
   for (const l of lines) {
     const t = l.trim();
-    const isFence = t.startsWith("```");
-    if (isFence) { inFence = !inFence; continue; }
+    if (isFence(t)) { inFence = !inFence; continue; }
     if (!inFence && /^#{1,6}\s/.test(t)) {
       const level = t.match(/^#+/)![0].length;
-      if (SECTION.test(t)) { inSection = true; sectionLevel = level; continue; }
+      if (SECTION.test(t)) { inSection = true; hasSection = true; sectionLevel = level; continue; }
       if (!inSection || level <= sectionLevel) inSection = false;
       else continue;
     }
     if (inSection) {
-      const item = t.replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/[*_]/g, "").trim();
+      const item = t.replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim();
       if (item && !NONE_ITEM.test(item)) open.push(item);
     } else if (!inFence) {
-      outside.push(l);
+      outside.push(l.replace(/(?<!`)`[^`\n]+`(?!`)/g, ""));
     }
+  }
+
+  const rounds = [...outside.join("\n").matchAll(ROUND)].flatMap((m) => (m[1] ?? m[2]).match(/\d+/g)!.map(Number));
+  if (rounds.length === 0) return { ok: true, problems: [] };
+
+  const problems: string[] = [];
+  if (!hasSection) {
+    problems.push("the body mentions a round but has no `## Não resolvido` section (write `Nenhum` under it when nothing is left)");
+  }
+  const highest = Math.max(...rounds);
+  if (highest > MAX_ROUNDS) {
+    problems.push(`round ${highest} is above the limit of ${MAX_ROUNDS}: stop at ${MAX_ROUNDS} and list the rest under \`## Não resolvido\``);
   }
 
   if (open.length > 0 && claimsClean(outside.join("\n"))) {
