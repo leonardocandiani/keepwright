@@ -1,0 +1,42 @@
+# keepwright:managed. Installed by /keepwright:setup. Edit freely; the
+# audit looks for this marker to tell this file apart from one you already had.
+name: Deploy (main)
+
+# The merge starts the deploy. scripts/deploy.sh compares the installed SHA with the tip of main, installs,
+# restarts only the services the diff touched, runs the health proof and, if the proof fails, installs the
+# previous SHA again by itself. `bash scripts/deploy.sh --rollback` goes back one deploy by hand.
+# The hooks (how to know the installed SHA, install, restart, prove health) live in .keepwright/deploy.conf.sh.
+# While DEPLOY_CONFIGURED=0 there this workflow is a green no-op, so installing it breaks nothing.
+#
+# If the project already has a provider workflow (.github/workflows/deploy.yml for Vercel, GHCR, ...), keep
+# one of the two: turn this one off by leaving DEPLOY_CONFIGURED=0, or fold the provider call into the hooks.
+#
+# A runtime that lives on a machine (not in the cloud) is deployed by scripts/deploy-watch.sh instead, which
+# checks the tip of main every 60 s and runs this same deploy.sh. The workflow may still exist for the cloud part.
+#
+# The Auto-merge workflow dispatches this one by hand after a merge made with GITHUB_TOKEN (that merge
+# triggers no `push` run). Keep workflow_dispatch below.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: {{RUNNER}}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      # CUSTOMIZE: whatever the hooks need (setup-node, cloud login, ssh key from a secret, ...)
+      - name: Deploy, prove health, roll back on failure
+        run: bash scripts/deploy.sh

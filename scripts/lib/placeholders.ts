@@ -29,6 +29,7 @@ export interface KeepwrightConfig {
     | "docker-ghcr"
     | "npm-publish"
     | "static-pages"
+    | "cloudflare-workers"
     | "none";
   runner?: "self-hosted" | "github";
   auth?: "oauth" | "apikey";

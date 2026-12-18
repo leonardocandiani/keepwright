@@ -4,7 +4,7 @@
  * Stack matrix. Given detected signals, resolve a stack id plus sensible
  * default pipeline layers and a deploy variant. The deploy variant always
  * matches the schema enum (vercel | supabase-functions | docker-ghcr |
- * npm-publish | static-pages | none).
+ * npm-publish | static-pages | cloudflare-workers | none).
  *
  * This is a default proposal only — detect.ts may override layers/deploy from
  * the real repo structure, and the setup wizard lets the maintainer confirm.
@@ -16,6 +16,7 @@ export type Deploy =
   | "docker-ghcr"
   | "npm-publish"
   | "static-pages"
+  | "cloudflare-workers"
   | "none";
 
 export type StackId =
@@ -27,6 +28,7 @@ export type StackId =
   | "go"
   | "rust"
   | "static-site"
+  | "cloudflare-workers"
   | "monorepo";
 
 export interface StackProfile {
@@ -60,6 +62,8 @@ export interface StackSignals {
   hasCargoToml?: boolean;
   hasDockerfile?: boolean;
   hasSupabaseDir?: boolean;
+  /** wrangler.toml / wrangler.json / wrangler.jsonc at the root → a Cloudflare Worker. */
+  hasWranglerConfig?: boolean;
   /** Root has workspaces / multiple packages. */
   isMonorepo?: boolean;
   /** Looks like a plain static site (only html/css/assets, no app framework). */
@@ -123,6 +127,13 @@ const PROFILES: Record<StackId, StackProfile> = {
     typecheck: "true",
     sourceGlob: "**/*.{html,css,js}",
   },
+  "cloudflare-workers": {
+    stack: "cloudflare-workers",
+    defaultLayers: ["routes", "services", "db", "integrations"],
+    defaultDeploy: "cloudflare-workers",
+    typecheck: "bunx tsc --noEmit",
+    sourceGlob: "{src,worker}/**/*.{ts,tsx}",
+  },
   monorepo: {
     stack: "monorepo",
     defaultLayers: ["packages", "apps", "shared"],
@@ -175,6 +186,9 @@ export function resolveStack(signals: StackSignals): StackProfile {
       ? PROFILES.rust
       : { ...PROFILES.rust, defaultDeploy: "none" };
   }
+
+  // A wrangler config means a Cloudflare Worker, whatever framework sits on top of it.
+  if (signals.hasWranglerConfig) return PROFILES["cloudflare-workers"];
 
   // JavaScript/TypeScript family.
   if (signals.hasPackageJson) {

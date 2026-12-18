@@ -47,8 +47,8 @@
 ```yaml
 product:  Claude Code plugin for engineering quality architecture
 installs: CLAUDE.md constitution · rules/ · validators · git hooks · GitHub Actions
-ci:       CI, AI PR review, @claude mention, safe auto-merge (human-gated for code)
-keeps:    /keepwright:audit, :review, :tidy, :overhaul against derived patterns
+ci:       CI, merge rails (express, standard, gold), automatic merge on green CI, AI review on gold only, continuous deploy with rollback
+keeps:    /keepwright:audit, :review, :tidy, :overhaul, :flow against derived patterns
 derives:  multi-agent workflows mine your design and writing-voice patterns
 runtime:  bun or Node 18+ (npx tsx); hooks in bash; macOS and Linux (WSL on Windows)
 auth:     OAuth token from the macOS Keychain, set as a repo secret
@@ -58,7 +58,8 @@ license:  MIT
 <!-- /readme-padrao:header -->
 
 A Claude Code plugin that implants a constitution, structured rules, GitHub
-Actions (CI, AI PR review, `@claude` mention, safe auto-merge), portable
+Actions (CI, AI PR review on the risky rail, `@claude` mention, automatic merge on a
+green CI, continuous deploy with rollback), portable
 validators, and git hooks, detecting your stack and adapting. After setup it
 keeps maintaining: it audits the repo and uses multi-agent workflows to derive
 your design and writing-voice patterns, then turns them into rules and validators.
@@ -103,6 +104,7 @@ Loads keepwright's commands, skills, and agents into the current session, no Cla
 | `/keepwright:audit` | Checks integration coverage of an existing repo against the architecture. |
 | `/keepwright:review` | Compares repo state against the patterns derived from your code and docs. |
 | `/keepwright:tidy` | Non-destructive cleanup of a cluttered repo. Proves what is junk, duplicated, orphaned or misplaced through an import graph and git history, then quarantines it into `.attic/` instead of deleting it. Every operation is reversible from a manifest, and the whole run is documented under `.keepwright/tidy/`. |
+| `/keepwright:flow` | Measures the fast flow: per merged PR, opened, CI green, merged and live, with the median and p90 per rail. Target: a median of 10 minutes or less from opened to live on the express rail. |
 | `/keepwright:overhaul` | Full-repo overhaul orchestrator: parallel recon, a grilling interview, architecture by a frontier model, execution delegated to cheaper models, lessons catalyzed into rules. Every phase emits an artifact in `.overhaul/`, so work resumes across sessions and models. Use it to refactor, modernize, or clean up an existing repo end to end. |
 
 ## Workflows
@@ -164,10 +166,12 @@ an action. The scanner is deliberately biased toward calling things used: a fals
   epistemic hierarchy, PR flow, lesson catalysis, parallel work streams, safe
   merge, empirical proof before merge, and issue triage.
 - **GitHub Actions**: `ci.yml` (type-check, lint, validators), `pr-auto-review.yml`
-  (heuristic + Claude review over OAuth), `claude-mention.yml` (`@claude` on
-  demand), `pr-auto-merge.yml` (auto-merge only for inert changes),
-  `issue-triage.yml` (advisory labels via free GitHub Models), and a deploy
-  template picked by stack.
+  (heuristics on every PR, the Claude review over OAuth on the gold rail only),
+  `claude-mention.yml` (`@claude` on demand), `pr-auto-merge.yml` (merges on a
+  green CI, on every rail), `deploy-main.yml` (the merge starts the deploy, with
+  a health proof and an automatic rollback), `issue-triage.yml` (advisory labels
+  via free GitHub Models), and a deploy template picked by stack (including
+  Cloudflare Workers).
 - **Issue triage**: new issues are classified by GitHub Models (free in Actions,
   no secret) and get advisory labels + a summary comment, deterministically. It
   never closes, assigns, or merges (least-privilege by construction, so a prompt
@@ -190,12 +194,44 @@ If you need to set the secret by hand, `scripts/setup-oauth-secret.sh
 <owner>/<repo>` reads the token from the macOS Keychain or
 `CLAUDE_CODE_OAUTH_TOKEN`, validates its shape, and sets it without mangling.
 
-## Double merge gate
+## Fast flow: rails, merge, deploy
 
-Real auto-merge runs only for inert changes (docs, chronology, work-stream
-notes). Anything touching code, CI, rules, deploy, or config is human-gated: the
-AI prepares the PR, a human gives a one-line go. Detail in
-`templates/rules/07-safe-merge.md.template`.
+A PR is not slow because of its code, it is slow because every PR pays the price of the riskiest one. The
+flow below makes the diff pick the price. The control did not go away, it moved from a person's attention
+to checks that run on every PR.
+
+| Rail | When | Merge | AI review |
+|---|---|---|---|
+| **express** | up to 3 files and 150 lines, no risk path | automatic on a green CI | none |
+| **standard** | everything else with no risk path | automatic on a green CI | none |
+| **gold** | touches a risk path: secrets, auth, payments, sending to a third party, infra, workflows, the gates themselves | automatic on a green CI, with a notice after the merge and the rollback command ready | only when the PR has no verified contract |
+| gold, **proof path** | a database migration | only with the label `migration-ok` (proved on a copy first) | as gold |
+
+- **Rails and risk paths** live in `.keepwright/rails.conf`, read by `scripts/classify-diff.sh` (plain bash, any stack). The
+  policy is read from the default branch, so a PR that edits it is judged by the version already merged.
+- **Merge** is `scripts/automerge.sh` + `scripts/automerge-gate.sh`: a gate that checks every check of the head, ties the
+  merge to the SHA the CI tested, updates a branch that is behind, and skips (never errors) when anything is off.
+  It does not use `gh pr merge --auto`, which merges at once on a private repository without branch protection
+  with required checks. `hold` keeps a PR out, `AUTOMERGE=off` is the kill switch, and `mode observe` in the
+  config logs "would merge" without acting: a new rule starts there.
+- **Contract** (gold without the AI review): `.keepwright/contracts/<name>.contract` names a strict type check, a schema
+  validated at the border, and a risk test that must fail on the old code. `scripts/contract-check.sh` proves it by machine.
+- **Deploy**: the merge starts it. `scripts/deploy.sh` restarts only the services the diff touched (paths in
+  `.keepwright/deploy.conf.sh`), runs the health proof, and puts the previous version back by itself if the proof fails.
+  `--rollback` goes back one deploy, `--dry-run` prints the plan. For a runtime on a machine, `scripts/deploy-watch.sh`
+  checks the tip of main every 60 s with `git ls-remote` and runs the same script, with no inbound webhook and no new secret.
+- **Measure**: `/keepwright:flow` (or `bash scripts/flow-measure.sh`) shows opened, CI green, merged and live per PR, with the
+  median and p90 per rail.
+- **Runner**: unchanged. CI keeps the runner the repo already has (self-hosted when it has one) through `CI_RUNS_ON`; the hosted
+  runner enters only for a public repo or one inside the free quota, and the setup says so.
+- **New project on Cloudflare**: Workers + Hono, Vite + React or HTMX, D1 and Durable Objects, by pointing at the official
+  `cloudflare/templates`, plus a `cloudflare-workers` deploy variant (`wrangler deploy`, health proof, `wrangler rollback`).
+
+**Cost rule.** A tool or service that brings a new cost does not enter a keepwright mold without the owner's decision. The molds
+only use what runs on the plan the project already pays, and each one lists what it left out for that reason.
+
+Run `/keepwright:audit` to see whether a repo has the three rails: it classifies synthetic diffs with the installed classifier
+and reports each rail that is not reachable. Detail in `templates/rules/07-safe-merge.md.template`.
 
 ## License
 

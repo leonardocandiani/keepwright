@@ -1,0 +1,79 @@
+name: Deploy (Cloudflare Worker)
+
+# Stack: Cloudflare Worker (API and webhooks on Hono, UI on Vite + React or HTMX, D1, Durable Objects).
+# The merge starts the deploy: `wrangler deploy` on push to main, then a health proof, and if the proof
+# fails the previous version is put back with `wrangler rollback` and the job fails.
+#
+# Secrets (Settings, Secrets, Actions): CLOUDFLARE_API_TOKEN (Workers edit permission) and CLOUDFLARE_ACCOUNT_ID.
+# Repository variable WORKER_HEALTH_URL: a URL of the deployed Worker that answers 200 only when it works
+# (a route that touches D1 or the Durable Object, not a static "ok"). The first step stops the job with a
+# message while it is empty.
+#
+# What `wrangler rollback` cannot do (Cloudflare docs, Workers > Versions and deployments > Rollbacks):
+#   - it is refused when a Durable Object class lifecycle change (create, delete, rename, transfer) sits between
+#     the active version and the target, and when the target binds to an R2 bucket, KV namespace or queue that
+#     no longer exists. Those changes are one-way: ship them as their own PR (gold track) and plan the way back.
+#   - it does not undo a D1 migration. A schema change must be backward compatible with the previous version
+#     (expand, deploy, then contract in a later PR), or the rollback serves old code against the new schema.
+#   - only the 100 most recent versions can be rolled back to.
+# By hand: `npx wrangler rollback` (previous version) or `npx wrangler rollback <VERSION_ID> --message "why"`;
+# --message skips the interactive prompts.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: {{RUNNER}}
+    timeout-minutes: 30
+    if: github.repository == '{{REPO}}'
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      HEALTH_URL: ${{ vars.WORKER_HEALTH_URL }}
+    steps:
+      - name: Health URL is set
+        run: |
+          [ -n "$HEALTH_URL" ] || { echo "Set the repository variable WORKER_HEALTH_URL (a URL that answers 200 only when the Worker works)." >&2; exit 1; }
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with: { node-version: lts/* }
+
+      - run: npm ci
+      - run: npm run build --if-present
+
+      - name: wrangler deploy
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Health proof
+        id: health
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$HEALTH_URL" || true)
+            [ "$code" = "200" ] && { echo "healthy after $i attempt(s)"; exit 0; }
+            echo "attempt $i: HTTP ${code:-none}"; sleep 5
+          done
+          echo "the Worker did not answer 200 in 60 s" >&2
+          exit 1
+
+      - name: Roll back to the previous version
+        if: failure() && steps.health.outcome == 'failure'
+        run: |
+          npx wrangler rollback --message "automatic rollback: health proof failed for ${GITHUB_SHA}"
+          echo "::error::the health proof failed for ${GITHUB_SHA}; rolled back to the previous version. Fix forward or revert on main."
+          exit 1

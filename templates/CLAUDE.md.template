@@ -11,7 +11,7 @@
 | How to change things without breaking them | `.claude/rules/02-pipeline-equalization.md` |
 | Disagreeing with the code? | `.claude/rules/03-epistemic-hierarchy.md` |
 | Opening a PR | `.claude/rules/04-pr-flow.md` + `.github/PULL_REQUEST_TEMPLATE.md` |
-| Going to merge a PR? | `.claude/rules/07-safe-merge.md` |
+| Merge, rails, deploy and rollback | `.claude/rules/07-safe-merge.md` |
 | Changed code? Prove it runs | `.claude/rules/08-empirical-proof.md` |
 | Learned something? | `.claude/rules/05-lesson-cataloging.md` |
 | Large investigation | `.claude/rules/06-parallel-workstreams.md` |
@@ -42,11 +42,14 @@ Details and triggers in `.github/workflows/` + `docs/deploys/`.
 
 ## Safe merge (invariant)
 
-Never `gh pr merge` directly. Always `bash scripts/gh-pr-merge-safe.sh <PR>`
-(`mergeStateStatus CLEAN` gate). Automatic auto-merge only for inert Tier S
-(`docs/`, `build-log.md`, `.planning/workstreams/`). Anything that touches
-code, CI, rules, deploy, or config is Tier H: the AI prepares, the maintainer gives
-the go. Details in `.claude/rules/07-safe-merge.md`.
+A PR with a green CI merges on its own, on every rail, tied to the SHA the CI
+tested. The diff picks the rail (`scripts/classify-diff.sh`, rules in
+`.keepwright/rails.conf`): express, standard, gold. Gold (secrets, auth, payments,
+sending to a third party, infra, workflows, the gates) merges too, with a notice
+after the merge and the rollback command ready; a database migration waits for
+the label `migration-ok`. The AI review runs on gold only. `hold` keeps a PR out;
+`bash scripts/gh-pr-merge-safe.sh <PR>` is the manual path. Details in
+`.claude/rules/07-safe-merge.md`.
 
 ## Agents (isolated parallelism)
 

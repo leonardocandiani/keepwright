@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# deploy.sh: continuous deploy with a health proof and a one-command rollback.
+# Rule: .claude/rules/07-safe-merge.md. Hooks: .keepwright/deploy.conf.sh
+#
+#   bash scripts/deploy.sh [--dry-run|--seco]   deploy origin/<branch> when it differs from the installed SHA
+#   bash scripts/deploy.sh --rollback|--voltar  go back to the SHA installed before the last deploy
+#   --no-auto-rollback                          on a failed health proof stop instead of reinstalling the previous SHA
+#
+# Flow: lock, fetch, compare the installed SHA with the target, work out which services the diff
+# touched, install, restart only those, run the health proof. If the proof fails, the previous SHA is
+# installed again, the failed SHA is paused (it is not retried until the branch moves) and the run exits 1.
+# --rollback also pauses the branch tip, so the watcher does not redeploy the commit you just undid.
+# Every run that changes something appends a line to <state dir>/deploy.log (epoch, ISO time, sha, mode,
+# result, seconds): that is the "live at" time the flow measurement reads.
+# stdout: key: value lines. Exit 0 done, nothing to do, not configured, paused or busy; 1 failed; 2 usage.
+set -uo pipefail
+
+DRY=0; ROLLBACK=0; AUTO_FLAG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run|--seco) DRY=1 ;;
+    --rollback|--voltar) ROLLBACK=1 ;;
+    --no-auto-rollback) AUTO_FLAG=0 ;;
+    -h|--help) sed -n 3,18p "$0"; exit 0 ;;
+    *) printf 'error: unknown flag %s\ncode: USAGE_ERROR\nhelp: deploy.sh [--dry-run|--seco] [--rollback|--voltar] [--no-auto-rollback]\n' "$1"; exit 2 ;;
+  esac
+  shift
+done
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONF="${DEPLOY_CONF:-$ROOT/.keepwright/deploy.conf.sh}"
+[ -r "$CONF" ] || { printf 'error: %s not found\ncode: NO_CONF\nhelp: run /keepwright:setup\n' "$CONF"; exit 1; }
+# shellcheck source=/dev/null
+. "$CONF"
+[ -z "$AUTO_FLAG" ] || DEPLOY_AUTO_ROLLBACK="$AUTO_FLAG"
+if [ "${DEPLOY_CONFIGURED:-0}" != 1 ]; then
+  printf 'deploy: not configured\nhelp: fill in the hooks in %s and set DEPLOY_CONFIGURED=1\n' "$CONF"; exit 0
+fi
+
+STATE="$DEPLOY_STATE_DIR"
+BRANCH="${DEPLOY_BRANCH:-main}"
+mkdir -p "$STATE" || { printf 'error: cannot create %s\ncode: NO_STATE\n' "$STATE"; exit 1; }
+rd() { [ -r "$STATE/$1" ] && tr -d '[:space:]' < "$STATE/$1"; true; }
+now() { date +%s; }
+T0="$(now)"
+
+record() { # sha mode result
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(now)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "$(( $(now) - T0 ))" >> "$STATE/deploy.log"
+}
+fail() { # code message [help]
+  printf 'error: %s\ncode: %s\n' "$2" "$1"; [ -z "${3:-}" ] || printf 'help: %s\n' "$3"; exit 1
+}
+
+LOCK="$STATE/lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  printf 'deploy: busy\nreason: another deploy holds %s; the next run tries again\n' "$LOCK"; exit 0
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+git -C "$ROOT" fetch origin "$BRANCH" -q 2>/dev/null || fail FETCH_FAILED "git fetch origin $BRANCH failed" "check the network and the remote"
+TIP="$(git -C "$ROOT" rev-parse "origin/$BRANCH" 2>/dev/null)" || fail NO_BRANCH "origin/$BRANCH does not exist"
+INSTALLED="$(hook_installed_sha 2>/dev/null | tr -d '[:space:]')"
+
+known() { [ -n "$1" ] && git -C "$ROOT" cat-file -e "$1^{commit}" 2>/dev/null; }
+
+services_between() { # from to: names, one per line
+  local files entry name ere
+  if known "$1"; then files="$(git -C "$ROOT" diff --name-only "$1" "$2")"; else files=ALL; fi
+  for entry in ${SERVICES[@]+"${SERVICES[@]}"}; do
+    name="${entry%%|*}"; ere="${entry#*|}"
+    if [ "$files" = ALL ] || printf '%s\n' "$files" | grep -Eq -- "$ere"; then printf '%s\n' "$name"; fi
+  done
+}
+
+if [ "$ROLLBACK" = 1 ]; then
+  MODE=rollback
+  PREV="$(rd sha-previous)"
+  [ -n "$INSTALLED" ] || fail NO_MARKER "no installed SHA on record: no deploy has recorded one yet"
+  [ -n "$PREV" ] || fail NO_PREVIOUS "no previous SHA on record: only the second deploy has somewhere to go back to"
+  [ "$INSTALLED" != "$PREV" ] || fail ALREADY_AT_PREVIOUS "the runtime is already at the previous SHA"
+  known "$PREV" || fail PREVIOUS_NOT_IN_HISTORY "the previous SHA ${PREV:0:7} is not in the local history" "git fetch origin and run again"
+  TARGET="$PREV"
+else
+  MODE=continuous
+  TARGET="$TIP"
+  if [ "$INSTALLED" = "$TARGET" ]; then printf 'deploy: nothing new\nsha: %s\n' "$TARGET"; exit 0; fi
+  if [ "$(rd paused)" = "$TARGET" ]; then
+    printf 'deploy: paused\nsha: %s\nreason: this SHA failed or was rolled back and is not retried until the branch moves\nhelp: fix it forward or revert; deleting %s/paused allows one more try\n' "$TARGET" "$STATE"
+    exit 0
+  fi
+fi
+
+SVCS="$(services_between "$INSTALLED" "$TARGET")"
+SVC_LIST="$(printf '%s' "$SVCS" | tr '\n' ' ')"; SVC_LIST="${SVC_LIST% }"
+
+if [ "$DRY" = 1 ]; then
+  printf 'deploy: dry run (nothing executed; the fetch is the only write)\nmode: %s\ninstalled: %s\ntarget: %s\nservices: %s\n' "$MODE" "${INSTALLED:-none}" "$TARGET" "${SVC_LIST:-none}"
+  [ "$MODE" = rollback ] && printf 'then: pause %s so the watcher does not redeploy it\n' "$TIP"
+  exit 0
+fi
+
+apply_sha() { # sha services...: install, restart, prove health
+  local sha="$1" s; shift
+  hook_install "$sha" || return 1
+  for s in "$@"; do hook_restart "$s" || return 1; done
+  hook_health
+}
+
+# shellcheck disable=SC2086
+if ! apply_sha "$TARGET" $SVCS; then
+  echo "health: FAILED for ${TARGET:0:7}" >&2
+  if [ "$MODE" = continuous ]; then
+    printf '%s\n' "$TARGET" > "$STATE/paused"
+    if [ "${DEPLOY_AUTO_ROLLBACK:-1}" = 1 ] && known "$INSTALLED" && [ "$INSTALLED" != "$TARGET" ]; then
+      # shellcheck disable=SC2086
+      if apply_sha "$INSTALLED" $SVCS; then
+        record "$TARGET" "$MODE" rolled-back
+        printf 'error: the health proof failed for %s; the previous SHA %s is serving again\ncode: HEALTH_FAILED_ROLLED_BACK\nhelp: fix it forward or revert on main; %s stays paused until the branch moves\n' "$TARGET" "$INSTALLED" "${TARGET:0:7}"
+        exit 1
+      fi
+      record "$TARGET" "$MODE" rollback-failed
+      fail ROLLBACK_FAILED "the health proof failed for $TARGET and installing $INSTALLED again failed too" "the runtime is in an unknown state: check it by hand"
+    fi
+  fi
+  record "$TARGET" "$MODE" failed
+  fail HEALTH_FAILED "the install or the health proof failed for $TARGET" "bash scripts/deploy.sh --rollback goes back to the previous SHA"
+fi
+
+# The previous SHA only advances on a deploy that restarted a service (or on a rollback), so a docs
+# commit made afterwards does not take the place of what you want to be able to undo.
+if known "$INSTALLED" && [ "$INSTALLED" != "$TARGET" ] && { [ -n "$SVCS" ] || [ "$MODE" = rollback ]; }; then
+  printf '%s\n' "$INSTALLED" > "$STATE/sha-previous"
+fi
+hook_record_sha "$TARGET"
+if [ "$MODE" = rollback ]; then printf '%s\n' "$TIP" > "$STATE/paused"; else rm -f "$STATE/paused"; fi
+record "$TARGET" "$MODE" ok
+printf 'deploy: ok\nmode: %s\nsha: %s\nservices: %s\nseconds: %s\n' "$MODE" "$TARGET" "${SVC_LIST:-none}" "$(( $(now) - T0 ))"
+[ "$MODE" = rollback ] && printf 'paused: %s (the watcher will not deploy it again until the branch moves)\n' "${TIP:0:7}"
+exit 0

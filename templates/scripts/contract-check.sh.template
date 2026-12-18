@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# contract-check.sh: verify the contract of a gold PR by machine. Rule: .claude/rules/07-safe-merge.md
+#
+# A gold PR may carry a contract file, .keepwright/contracts/<name>.contract, added or changed by the PR.
+# With the contract green the AI review is skipped (the proof moved from a reviewer's eye to a check);
+# gold without a verified contract keeps the review.
+#
+#   bash scripts/contract-check.sh --contract .keepwright/contracts/charge-retry.contract [--base origin/main]
+#
+# Contract file (key: value, one line each, `#` comments):
+#   typecheck:  <command>   strict types for the changed code, e.g. bunx tsc --noEmit --strict
+#   schema:     <command>   validates the input at the border (zod/ajv/pydantic test or validator)
+#   risk_test:  <command>   runs the test of the risk scenario, e.g. bun test src/pay/retry.test.ts
+#   test_files: <paths>     space-separated files the risk_test needs from this PR (the new tests)
+#   setup:      <command>   optional, run in the base checkout before the risk test (install dependencies)
+#
+# What is proven: typecheck and schema pass on the PR; the risk test passes on the PR AND FAILS on the base
+# (a test that passes on the old code proves nothing); the test files are part of the PR.
+# Limit: "fails on the base" cannot tell a failure of the behavior from a missing import. Write the test
+# so it imports only code that exists on the base.
+# Exit 0 verified, 1 not verified (the reason is printed), 2 usage.
+set -uo pipefail
+
+CONTRACT=""; BASE="origin/main"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --contract) CONTRACT="${2:-}"; shift 2 ;;
+    --base) BASE="${2:-}"; shift 2 ;;
+    *) echo "error: unknown flag $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$CONTRACT" ] || { echo "usage: contract-check.sh --contract <file> [--base ref]" >&2; exit 2; }
+no() { printf 'contract: NOT verified\nreason: %s\n' "$1"; exit 1; }
+[ -r "$CONTRACT" ] || no "contract file not found: $CONTRACT"
+
+key() { awk -v k="$1:" '$1 == k { sub(/^[^ \t]+[ \t]*/, ""); print; exit }' "$CONTRACT" | tr -d '\r'; }
+TYPECHECK="$(key typecheck)"; SCHEMA="$(key schema)"; RISK="$(key risk_test)"; FILES="$(key test_files)"; SETUP="$(key setup)"
+need() { [ -n "$2" ] || no "the contract has no '$1:' (all three parts are required: strict type, schema at the border, risk test)"; }
+need typecheck "$TYPECHECK"; need schema "$SCHEMA"; need risk_test "$RISK"; need test_files "$FILES"
+
+CHANGED="$(git diff --name-only --no-renames "$BASE...HEAD")" || no "git diff against $BASE failed"
+printf '%s\n' "$CHANGED" | grep -Fxq -- "$CONTRACT" || no "the PR does not add or change $CONTRACT"
+for f in $FILES; do
+  [ -f "$f" ] || no "test file $f does not exist on the PR"
+  printf '%s\n' "$CHANGED" | grep -Fxq -- "$f" || no "test file $f is not part of the PR (an old test cannot prove a new risk)"
+done
+
+run() { bash -c "$2" >"$1.log" 2>&1; }
+LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/contract.XXXXXX")"
+run "$LOGDIR/typecheck" "$TYPECHECK" || { tail -20 "$LOGDIR/typecheck.log"; no "typecheck failed on the PR"; }
+run "$LOGDIR/schema" "$SCHEMA" || { tail -20 "$LOGDIR/schema.log"; no "the schema check failed on the PR"; }
+run "$LOGDIR/risk-head" "$RISK" || { tail -20 "$LOGDIR/risk-head.log"; no "the risk test fails on the PR itself"; }
+
+WT="$LOGDIR/base"
+git worktree add -q --detach "$WT" "$BASE" || no "could not check out the base $BASE"
+cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1; }
+trap cleanup EXIT
+for f in $FILES; do
+  mkdir -p "$WT/$(dirname "$f")"
+  cp "$f" "$WT/$f" || no "could not copy $f to the base"
+done
+if [ -n "$SETUP" ]; then
+  ( cd "$WT" && bash -c "$SETUP" >"$LOGDIR/setup.log" 2>&1 ) || { tail -20 "$LOGDIR/setup.log"; no "the setup command failed on the base"; }
+fi
+if ( cd "$WT" && bash -c "$RISK" >"$LOGDIR/risk-base.log" 2>&1 ); then
+  no "the risk test PASSES on the base: it does not prove the change (it must fail on the old code)"
+fi
+printf 'contract: verified\ntypecheck: ok\nschema: ok\nrisk_test: passes on the PR, fails on %s\n' "$BASE"

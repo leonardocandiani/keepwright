@@ -22,18 +22,15 @@ Every merge into `main` goes through a PR. No exceptions, even for a typo.
 
 ## Review
 
-- **Auto-review** runs via the GitHub Action `pr-auto-review.yml` (heuristic + Claude Code review of the diff)
-- **Human approval:** the maintainer via CODEOWNERS. Merge follows `.claude/rules/07-safe-merge.md` (double gate + `mergeStateStatus CLEAN`)
-- Auto-review can flag `request-changes` if it detects:
-  - Behavior change without a corresponding test
-  - Invariant violation (`.claude/rules/01-invariants.md`)
-  - Critical business rule changed without updating the canonical doc
-  - New contract (tool/endpoint/schema) without a complete definition
-  - A layer touching a neighboring module without ratifying it at the neighbor's callsite
+- **The diff picks the rail** (`scripts/classify-diff.sh`): express (3 files, 150 lines, no risk path), standard, or gold (touches secrets, auth, payments, sending to a third party, infra, workflows or the gates). Rules: `.claude/rules/07-safe-merge.md`.
+- **The AI review runs on gold only**, and only when the PR has no verified contract. Express and standard leave the review job skipped.
+- **No one approves a merge.** The merge job merges on a green CI, on every rail. Gold gets a notice after the merge with the rollback command ready. A database migration waits for the label `migration-ok` (proof on a copy first). `hold` keeps any PR out.
+- When the AI review runs it is advisory: it can flag a behavior change without a test, an invariant violation (`.claude/rules/01-invariants.md`), or a contract without a complete definition.
 
 ## Merge
 
-- Squash merge (clean history line on `main`)
+- Automatic on green CI (`.github/workflows/pr-auto-merge.yml`), squash, tied to the SHA the CI tested
+- The merge starts the deploy; `bash scripts/deploy.sh --rollback` goes back one deploy
 - The squash message follows Conventional Commits
 - Branch deleted after merge
 - Tag if it's a release: `v0.X.Y` (semver)

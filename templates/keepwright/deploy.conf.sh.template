@@ -1,0 +1,56 @@
+# {{PROJECT}}: deploy hooks. Sourced by scripts/deploy.sh and scripts/deploy-watch.sh.
+# Installed by keepwright. Fill in the hooks, then set DEPLOY_CONFIGURED=1.
+# Until then deploy.sh does nothing and exits 0, so the deploy workflow stays green.
+# This file is a risk path (gold track): see .keepwright/rails.conf.
+#
+# Contract of each hook: exit 0 on success, non-zero on failure, details on stderr.
+
+DEPLOY_CONFIGURED=0
+
+# Branch that gets deployed.
+DEPLOY_BRANCH="main"
+
+# Where deploy.sh keeps its markers (sha, sha-previous, paused, deploy.log). Pick a
+# directory that survives between runs on the machine that serves the runtime.
+DEPLOY_STATE_DIR="${DEPLOY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/{{PROJECT}}/deploy}"
+
+# On a failed health proof, install the previous SHA again by itself (1) or stop and report (0).
+DEPLOY_AUTO_ROLLBACK=1
+
+# Which services restart for which paths, one "name|ERE" per entry. Only the services whose
+# pattern matches a file changed between the installed SHA and the target restart.
+# A change that matches none is installed and restarts nothing. With no installed SHA
+# on record (first run, or a force-push) every service restarts.
+#   SERVICES=("web|^(src/|public/|package\.json$|bun\.lock$)" "worker|^(worker/|package\.json$)")
+SERVICES=()
+
+# Print the SHA that is installed right now. The default reads the marker deploy.sh
+# writes; replace it when the runtime is the source of truth (an API, a file on the server).
+hook_installed_sha() {
+  cat "$DEPLOY_STATE_DIR/sha" 2>/dev/null
+}
+
+# Remember the installed SHA. Keep it in step with hook_installed_sha.
+hook_record_sha() {
+  mkdir -p "$DEPLOY_STATE_DIR" && printf '%s\n' "$1" > "$DEPLOY_STATE_DIR/sha"
+}
+
+# Put the code of the given SHA where the runtime reads it (checkout, rsync, build, push an image).
+# $1 = full SHA. Back up whatever must not be lost BEFORE the install touches it.
+hook_install() {
+  echo "deploy.conf.sh: fill in hook_install (install SHA $1)" >&2
+  return 1
+}
+
+# Restart ONE service. $1 = name from SERVICES.
+hook_restart() {
+  echo "deploy.conf.sh: fill in hook_restart (restart $1)" >&2
+  return 1
+}
+
+# The health proof: exit 0 only when the new code is really serving (a curl on a health
+# route, a fresh log line, a queue draining). A health check that cannot fail is not a proof.
+hook_health() {
+  echo "deploy.conf.sh: fill in hook_health" >&2
+  return 1
+}

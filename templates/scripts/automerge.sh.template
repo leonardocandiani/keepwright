@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# automerge.sh: read the PR from GitHub, ask scripts/automerge-gate.sh, act on the verdict.
+# Rule: .claude/rules/07-safe-merge.md. Called by .github/workflows/pr-auto-merge.yml.
+#
+#   bash scripts/automerge.sh --pr 12 --sha <head SHA the CI tested> [--repo o/r] [--own "Auto-merge"] [--dry-run]
+#
+# Env:
+#   GH_TOKEN          the workflow token
+#   AUTOMERGE_TOKEN   optional PAT. A merge or update-branch made with GITHUB_TOKEN triggers no workflow:
+#                     the new head would have no CI. With the PAT the job can update a branch that is behind;
+#                     without it the job only merges PRs that are up to date and warns when one is behind.
+#   DEPLOY_WORKFLOW   optional file name (deploy.yml). Without the PAT a merge starts no `push` workflow either,
+#                     so after the merge the job dispatches this one (workflow_dispatch works with GITHUB_TOKEN).
+#   AUTOMERGE_OFF=1   kill switch: decide nothing, exit 0.
+#   RAILS_CONF        path of the rails config (default .keepwright/rails.conf). `mode observe` there makes the job
+#                     decide and log "would merge" without acting; `mode enforce` acts. No `mode` line means enforce.
+# Exit 0 decision taken (skip included), 1 execution error, 2 usage.
+set -uo pipefail
+
+PR=""; SHA=""; REPO="${GITHUB_REPOSITORY:-}"; OWN="Auto-merge"; DRY=0
+CONFIG="${RAILS_CONF:-.keepwright/rails.conf}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pr) PR="${2:-}"; shift 2 ;;
+    --sha) SHA="${2:-}"; shift 2 ;;
+    --repo) REPO="${2:-}"; shift 2 ;;
+    --own) OWN="${2:-}"; shift 2 ;;
+    --dry-run) DRY=1; shift ;;
+    *) echo "error: unknown flag $1" >&2; exit 2 ;;
+  esac
+done
+case "$PR" in ''|*[!0-9]*) echo "usage: automerge.sh --pr <n> --sha <sha> [--repo o/r] [--own name] [--dry-run]" >&2; exit 2 ;; esac
+[ -n "$SHA" ] && [ -n "$REPO" ] || { echo "usage: automerge.sh --pr <n> --sha <sha> --repo o/r" >&2; exit 2; }
+[ "${AUTOMERGE_OFF:-}" = 1 ] && { echo "automerge pr=$PR action=skip reason=\"kill switch AUTOMERGE_OFF\""; exit 0; }
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HAS_PAT=0
+if [ -n "${AUTOMERGE_TOKEN:-}" ]; then HAS_PAT=1; export GH_TOKEN="$AUTOMERGE_TOKEN"; fi
+fail() { echo "automerge: $1" >&2; exit 1; }
+
+PRJ=""
+for _ in 1 2 3; do   # GitHub computes mergeable_state on demand: the first read can say "unknown"
+  PRJ="$(gh api "repos/$REPO/pulls/$PR")" || fail "cannot read PR $PR"
+  [ "$(printf '%s' "$PRJ" | jq -r .mergeable_state)" != unknown ] && break
+  sleep 5
+done
+HEAD_SHA="$(printf '%s' "$PRJ" | jq -r .head.sha)"
+FILES="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | {path: .filename, added: .additions, deleted: .deletions, previous: .previous_filename}' | jq -s .)" || fail "cannot list files"
+EXPECTED="$(printf '%s' "$PRJ" | jq -r .changed_files)"
+if [ "$(printf '%s' "$FILES" | jq length)" -lt "$EXPECTED" ]; then
+  echo "automerge pr=$PR action=skip reason=\"the file list is incomplete ($EXPECTED files changed): too big to classify\""; exit 0
+fi
+CHECKS="$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --jq '.check_runs[] | {id, name, status, conclusion}' | jq -s .)" || fail "cannot read checks"
+BASE_REF="$(printf '%s' "$PRJ" | jq -r .base.ref)"
+BEHIND="$(gh api "repos/$REPO/compare/$BASE_REF...$HEAD_SHA" --jq .behind_by 2>/dev/null || true)"
+case "$BEHIND" in ''|*[!0-9]*) BEHIND=null ;; esac
+
+INPUT="$(jq -n --argjson pr "$PRJ" --argjson files "$FILES" --argjson checks "$CHECKS" --arg tested "$SHA" --arg own "$OWN" --argjson behind "$BEHIND" '{
+  open: ($pr.state == "open" and ($pr.merged | not)),
+  draft: ($pr.draft == true),
+  fork: (($pr.head.repo.full_name // "") != $pr.base.repo.full_name),
+  labels: [$pr.labels[]?.name],
+  files: $files, head_sha: $pr.head.sha, tested_sha: $tested,
+  merge_state: ($pr.mergeable_state // "unknown"),
+  behind_by: $behind, checks: $checks, own_checks: ($own | split(","))}')"
+
+VERDICT="$(printf '%s' "$INPUT" | bash "$HERE/automerge-gate.sh" --config "$CONFIG")" || fail "the gate could not decide"
+v() { printf '%s\n' "$VERDICT" | sed -n "s/^$1=//p"; }
+ACTION="$(v action)"; RAIL="$(v rail)"; WHY="$(v reason)"
+echo "automerge pr=$PR action=$ACTION rail=$RAIL reason=\"$WHY\""
+[ "$DRY" = 1 ] || [ "$ACTION" = skip ] && exit 0
+MODE="$(awk '$1 == "mode" { print $2; exit }' "$CONFIG" 2>/dev/null | tr -d '\r')"
+if [ "${MODE:-enforce}" = observe ]; then
+  echo "observe: would $ACTION PR #$PR ($RAIL track). Set 'mode enforce' in $CONFIG when this log matches what you would have decided."
+  exit 0
+fi
+
+if [ "$ACTION" = update ]; then
+  if [ "$HAS_PAT" = 0 ]; then
+    echo "::warning::branch behind the base and no AUTOMERGE_TOKEN: an update by GITHUB_TOKEN would leave the new head without CI. Update the branch by hand (gh pr update-branch $PR)."
+    exit 0
+  fi
+  gh api -X PUT "repos/$REPO/pulls/$PR/update-branch" -f "expected_head_sha=$SHA" >/dev/null || fail "update-branch failed"
+  echo "branch updated; the CI of the new head decides again"
+  exit 0
+fi
+
+gh pr merge "$PR" -R "$REPO" --squash --delete-branch --match-head-commit "$SHA" || fail "merge refused (the head may have moved)"
+echo "PR #$PR merged (squash, branch deleted, tied to $SHA)"
+MERGE_SHA="$(gh pr view "$PR" -R "$REPO" --json mergeCommit --jq '.mergeCommit.oid // empty' 2>/dev/null || true)"
+
+if [ "$(v needs_notice)" = 1 ]; then
+  BODY="$(mktemp "${TMPDIR:-/tmp}/automerge-notice.XXXXXX")"
+  {
+    echo "Merged on the **gold track** ($WHY). No label was needed; this notice is the review."
+    echo
+    echo "Roll back, ready to paste:"
+    echo
+    echo '```bash'
+    echo 'bash scripts/deploy.sh --rollback      # back to the previous deployed SHA'
+    [ -n "$MERGE_SHA" ] && echo "git revert $MERGE_SHA                 # then open a PR with the revert"
+    echo '```'
+  } > "$BODY"
+  gh pr comment "$PR" -R "$REPO" --body-file "$BODY" >/dev/null || echo "::warning::could not post the gold notice"
+  rm -f "$BODY"
+fi
+
+if [ "$HAS_PAT" = 0 ] && [ -n "${DEPLOY_WORKFLOW:-}" ]; then
+  gh workflow run "$DEPLOY_WORKFLOW" -R "$REPO" --ref "$BASE_REF" >/dev/null 2>&1 \
+    && echo "dispatched $DEPLOY_WORKFLOW (a merge by GITHUB_TOKEN triggers no push workflow)" \
+    || echo "::warning::could not dispatch $DEPLOY_WORKFLOW"
+fi
+exit 0

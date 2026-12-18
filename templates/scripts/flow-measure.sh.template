@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# flow-measure.sh: how long a PR takes from opened to live, per rail. Rule: .claude/rules/07-safe-merge.md
+#
+#   bash scripts/flow-measure.sh [--days 7] [--repo owner/name] [--json]
+#   bash scripts/flow-measure.sh --from-file data.json     (offline: same math, data from a file)
+#
+# Per merged PR: opened, CI green (the last check of the head to finish, when all are green), merged and
+# live (the first successful deploy at or after the merge). The rail is classified from the PR's own files
+# with scripts/classify-diff.sh. Median and p90 per rail, in minutes. Sources: gh, and the deploy times
+# from the deploy log (<state dir>/deploy.log written by scripts/deploy.sh; DEPLOY_LOG overrides the
+# path) plus the successful runs of the deploy workflow (DEPLOY_WORKFLOW, default deploy-main.yml).
+# A PR with no deploy after its merge is counted and left out of the "live" columns.
+#
+# data.json: {"prs":[{"number","created_at","merged_at","ci_green_at"|null,"files":[{"path","additions","deletions"}]}],
+#             "deploys":["2026-12-18T19:00:00Z", ...]}
+# Target for the express rail: median open>live of 10 minutes or less.
+# Exit 0 report printed, 1 data could not be read, 2 usage.
+set -uo pipefail
+
+DAYS=7; REPO="${GITHUB_REPOSITORY:-}"; FROM=""; AS_JSON=0
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG="${RAILS_CONF:-$HERE/../.keepwright/rails.conf}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --days) DAYS="${2:-}"; shift 2 ;;
+    --repo) REPO="${2:-}"; shift 2 ;;
+    --from-file) FROM="${2:-}"; shift 2 ;;
+    --json) AS_JSON=1; shift ;;
+    *) echo "error: unknown flag $1" >&2; exit 2 ;;
+  esac
+done
+case "$DAYS" in ''|*[!0-9]*) echo "error: --days takes a number" >&2; exit 2 ;; esac
+command -v jq >/dev/null || { echo "error: jq is required" >&2; exit 1; }
+die() { echo "error: $1" >&2; exit 1; }
+
+iso_days_ago() { date -u -v-"$1"d +%Y-%m-%d 2>/dev/null || date -u -d "$1 days ago" +%Y-%m-%d; }
+
+collect() {
+  [ -n "$REPO" ] || REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)" || die "no --repo and gh cannot tell the repository"
+  local since prs deploys wf log ci one oid
+  since="$(iso_days_ago "$DAYS")"
+  prs="$(gh pr list -R "$REPO" --state merged --limit 300 --search "merged:>=$since" \
+    --json number,createdAt,mergedAt,headRefOid,files)" || die "gh pr list failed"
+  ci="[]"
+  for oid in $(printf '%s' "$prs" | jq -r '.[].headRefOid'); do
+    one="$(gh api "repos/$REPO/commits/$oid/check-runs?per_page=100" 2>/dev/null | jq -c --arg oid "$oid" '
+      [.check_runs[]] as $c
+      | {oid: $oid, at: (if ($c | length) > 0 and ($c | all(.status == "completed" and (["success","skipped","neutral"] | index(.conclusion) != null)))
+                         then ($c | map(.completed_at) | max) else null end)}')" || one=""
+    [ -n "$one" ] || one="{\"oid\":\"$oid\",\"at\":null}"
+    ci="$(printf '%s' "$ci" | jq --argjson o "$one" '. + [$o]')"
+  done
+  deploys="[]"
+  log="${DEPLOY_LOG:-}"
+  if [ -z "$log" ] && [ -r "$HERE/../.keepwright/deploy.conf.sh" ]; then
+    # shellcheck source=/dev/null
+    log="$( . "$HERE/../.keepwright/deploy.conf.sh" >/dev/null 2>&1; printf '%s' "${DEPLOY_STATE_DIR:-}/deploy.log")"
+  fi
+  if [ -n "$log" ] && [ -r "$log" ]; then
+    deploys="$(awk -F'\t' '$5 == "ok" && $4 != "rollback" { print $2 }' "$log" | jq -R . | jq -s .)"
+  fi
+  wf="${DEPLOY_WORKFLOW:-deploy-main.yml}"
+  runs="$(gh run list -R "$REPO" --workflow "$wf" --status success --limit 200 --json updatedAt 2>/dev/null | jq '[.[].updatedAt]')" || runs="[]"
+  if [ "$runs" = "[]" ] || [ -z "$runs" ]; then
+    # A stack deploy workflow (deploy.yml, for example Cloudflare Workers) is the live event when there is no deploy-main.
+    runs="$(gh run list -R "$REPO" --workflow deploy.yml --status success --limit 200 --json updatedAt 2>/dev/null | jq '[.[].updatedAt]')" || runs="[]"
+  fi
+  [ -n "$runs" ] || runs="[]"
+  jq -n --argjson prs "$prs" --argjson ci "$ci" --argjson d1 "$deploys" --argjson d2 "$runs" '{
+    prs: [$prs[] | . as $p | {number, created_at: .createdAt, merged_at: .mergedAt,
+          ci_green_at: (($ci[] | select(.oid == $p.headRefOid) | .at) // null),
+          files: [.files[] | {path, additions, deletions}]}],
+    deploys: ($d1 + $d2)}'
+}
+
+if [ -n "$FROM" ]; then DATA="$(cat "$FROM")" || die "cannot read $FROM"; else DATA="$(collect)" || exit 1; fi
+printf '%s' "$DATA" | jq -e '.prs and .deploys' >/dev/null 2>&1 || die "the data has no prs/deploys"
+
+# Rail per PR, from the PR's own files, by the same classifier the merge gate uses.
+WITH_RAIL="[]"
+while IFS= read -r pr; do
+  rail="$(printf '%s' "$pr" | jq -r '.files[] | "\(.additions)\t\(.deletions)\t\(.path)"' \
+    | bash "$HERE/classify-diff.sh" --config "$CONFIG" --numstat - 2>/dev/null | sed -n 's/^rail=//p')"
+  WITH_RAIL="$(printf '%s' "$WITH_RAIL" | jq --argjson p "$pr" --arg r "${rail:-unknown}" '. + [$p + {rail: $r}]')"
+done < <(printf '%s' "$DATA" | jq -c '.prs[]')
+
+REPORT="$(jq -n --argjson prs "$WITH_RAIL" --argjson dep "$(printf '%s' "$DATA" | jq '.deploys')" --argjson days "$DAYS" '
+  def ts: fromdateiso8601;
+  def med: sort | if length == 0 then null elif length % 2 == 1 then .[(length - 1) / 2] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
+  def p90: sort | if length == 0 then null else .[((length * 0.9) | ceil) - 1] end;
+  def min1: if . == null then null else ((. / 6 | round) / 10) end;
+  ($dep | map(ts) | sort) as $deploys
+  | [$prs[] | (.created_at | ts) as $o | (.merged_at | ts) as $m
+      | (if .ci_green_at then (.ci_green_at | ts) else null end) as $g
+      | ([$deploys[] | select(. >= $m)] | first) as $live
+      | {number, rail,
+         open_green: (if $g then ($g - $o) else null end),
+         green_merge: (if $g then ([$m - $g, 0] | max) else null end),
+         merge_live: (if $live then ($live - $m) else null end),
+         open_merge: ($m - $o),
+         open_live: (if $live then ($live - $o) else null end)}] as $rows
+  | {days: $days, prs: ($rows | length),
+     rails: ([$rows | group_by(.rail)[] | . as $g | {key: $g[0].rail, value: {
+        prs: ($g | length),
+        no_live: ($g | map(select(.open_live == null)) | length),
+        open_green_median_min: ($g | map(.open_green | select(. != null)) | med | min1),
+        green_merge_median_min: ($g | map(.green_merge | select(. != null)) | med | min1),
+        merge_live_median_min: ($g | map(.merge_live | select(. != null)) | med | min1),
+        open_merge_median_min: ($g | map(.open_merge) | med | min1),
+        open_live_median_min: ($g | map(.open_live | select(. != null)) | med | min1),
+        open_live_p90_min: ($g | map(.open_live | select(. != null)) | p90 | min1)}}] | from_entries)}')"
+
+if [ "$AS_JSON" = 1 ]; then printf '%s\n' "$REPORT"; exit 0; fi
+
+printf 'flow: merged PRs of the last %s days, %s\n' "$DAYS" "$(printf '%s' "$REPORT" | jq -r .prs)"
+printf 'minutes, median (p90 where noted)\n'
+printf '%-9s %4s %10s %11s %10s %11s %10s %9s\n' rail PRs "open>green" "green>merge" "merge>live" "open>live" "live p90" no_live
+printf '%s' "$REPORT" | jq -r '.rails | to_entries | sort_by(.key)[] | .key as $r | .value
+  | [$r, .prs, .open_green_median_min, .green_merge_median_min, .merge_live_median_min, .open_live_median_min, .open_live_p90_min, .no_live]
+  | map(if . == null then "-" else tostring end) | @tsv' \
+  | while IFS=$'\t' read -r r n a b c d e f; do printf '%-9s %4s %10s %11s %10s %11s %10s %9s\n' "$r" "$n" "$a" "$b" "$c" "$d" "$e" "$f"; done
+EXP="$(printf '%s' "$REPORT" | jq -r '.rails.express.open_live_median_min // "none"')"
+if [ "$EXP" = none ]; then echo "target: express open>live median 10 min or less: no express PR with a deploy in the window"
+elif jq -n --argjson v "$EXP" '$v <= 10' | grep -q true; then echo "target: express open>live median 10 min or less: met ($EXP min)"
+else echo "target: express open>live median 10 min or less: NOT met ($EXP min)"; fi

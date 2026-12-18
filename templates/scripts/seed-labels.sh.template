@@ -23,12 +23,14 @@ if [ -z "$REPO" ]; then
   REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 fi
 
-echo "Seeding keepwright triage labels in $REPO ..."
+echo "Seeding keepwright labels (triage and merge) in $REPO ..."
 
 # name|color(hex, no #)|description
 LABELS="
 needs-triage|ededed|Awaiting maintainer triage
 needs-info|d4c5f9|More information needed from the reporter before this is actionable
+hold|b60205|Keeps this PR out of the automatic merge
+migration-ok|0e8a16|The migration was proved on a copy: releases it for the automatic merge
 "
 
 while IFS='|' read -r name color desc; do

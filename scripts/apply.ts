@@ -225,6 +225,14 @@ function buildMapping(config: KeepwrightConfig): { src: string; dest: string }[]
     });
   }
 
+  // Project policy and hooks: keepwright/*.template → .keepwright/* (rails.conf, deploy.conf.sh)
+  for (const f of listDir(t("keepwright"))) {
+    pairs.push({
+      src: t(join("keepwright", f)),
+      dest: join(".keepwright", f.replace(/\.template$/, "")),
+    });
+  }
+
   // Lessons: *.md.template → docs/lessons/*.md (keep filenames)
   for (const f of listDir(t("lessons"))) {
     pairs.push({

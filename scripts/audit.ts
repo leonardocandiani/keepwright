@@ -14,6 +14,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -78,6 +79,80 @@ function expectedPaths(): string[] {
   return paths;
 }
 
+/**
+ * The fast flow: three merge rails, a merge gate that reads them, and the deploy that closes the loop.
+ * Files are checked by presence, the workflows by content (a repo that kept the old Tier S merge
+ * workflow carries the same ownership marker but not the rails), and the rails by BEHAVIOR: the
+ * installed classifier runs on synthetic diffs and each rail must be reachable. A config whose risk
+ * rules match nothing leaves gold unreachable, and every PR would look safe.
+ */
+const FLOW_FILES = [
+  "scripts/classify-diff.sh",
+  "scripts/automerge-gate.sh",
+  "scripts/automerge.sh",
+  "scripts/deploy.sh",
+  "scripts/deploy-watch.sh",
+  "scripts/flow-measure.sh",
+  "scripts/contract-check.sh",
+  ".keepwright/rails.conf",
+  ".keepwright/deploy.conf.sh",
+];
+const FLOW_WORKFLOW_CONTENT: [string, string, string][] = [
+  [".github/workflows/pr-auto-merge.yml", "scripts/automerge.sh", "still the old inert-only merge workflow: it has no rails"],
+  [".github/workflows/pr-auto-review.yml", "Merge track", "the AI review runs on every PR: it has no gold-only gate"],
+];
+/** Paths that every sensible config puts on the gold rail; one hit is enough. */
+const GOLD_PROBES = [
+  ".github/workflows/ci.yml",
+  ".env.production",
+  "db/migrations/0001_init.sql",
+  "src/auth/login.ts",
+  "src/payments/charge.ts",
+  "infra/main.tf",
+];
+
+function probeRail(root: string, numstat: string): string | null {
+  const r = spawnSync(
+    "bash",
+    [join(root, "scripts", "classify-diff.sh"), "--config", join(root, ".keepwright", "rails.conf"), "--numstat", "-"],
+    { input: numstat, encoding: "utf-8" },
+  );
+  if (r.status !== 0) return null;
+  const m = /^rail=(\w+)$/m.exec(r.stdout);
+  return m ? m[1] : null;
+}
+
+function auditFastFlow(root: string, present: string[], missing: string[]): void {
+  for (const f of FLOW_FILES) {
+    if (existsSync(join(root, f))) present.push(f);
+    else missing.push(`${f} (fast flow: run /keepwright:setup to add it)`);
+  }
+  for (const [rel, needle, why] of FLOW_WORKFLOW_CONTENT) {
+    const text = readSafe(join(root, rel));
+    if (text === null) continue; // absence is already reported by the expected-paths pass
+    const check = `${rel} carries the fast flow`;
+    if (text.includes(needle)) present.push(check);
+    else missing.push(`${check}: ${why}`);
+  }
+  if (!existsSync(join(root, "scripts", "classify-diff.sh")) || !existsSync(join(root, ".keepwright", "rails.conf"))) {
+    for (const rail of ["express", "standard", "gold"]) missing.push(`rails: ${rail} cannot be checked (no classifier or no .keepwright/rails.conf)`);
+    return;
+  }
+  const t = "\t";
+  const probes: Record<string, string> = {
+    express: `1${t}1${t}keepwright-probe/plain.txt\n`,
+    standard: [1, 2, 3, 4].map((n) => `1${t}1${t}keepwright-probe/f${n}.txt\n`).join(""),
+  };
+  for (const rail of ["express", "standard"]) {
+    const got = probeRail(root, probes[rail]);
+    if (got === rail) present.push(`rails: ${rail} reachable`);
+    else missing.push(`rails: ${rail} is not reachable (a small plain diff classified as ${got ?? "an error"}; check max_files and max_lines in .keepwright/rails.conf)`);
+  }
+  const gold = GOLD_PROBES.some((p) => probeRail(root, `1${t}1${t}${p}\n`) === "gold");
+  if (gold) present.push("rails: gold reachable");
+  else missing.push("rails: gold is not reachable (none of workflows, .env, migrations, auth, payments, infra is a risk path: every PR would look safe)");
+}
+
 function main(): void {
   const root = argRepoPath();
   if (!existsSync(root)) {
@@ -120,6 +195,8 @@ function main(): void {
     if (installed && claudeMd.includes(ref)) present.push(check);
     else missing.push(check);
   }
+
+  auditFastFlow(root, present, missing);
 
   const total = present.length + missing.length;
   const coverage = total === 0 ? 0 : Math.round((present.length / total) * 100);

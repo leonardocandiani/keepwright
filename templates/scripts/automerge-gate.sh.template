@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# automerge-gate.sh: the pure merge decision. No network, no writes: JSON in, verdict out.
+# Rule: .claude/rules/07-safe-merge.md. The caller is scripts/automerge.sh, which reads GitHub.
+#
+#   bash scripts/automerge-gate.sh [--config .keepwright/rails.conf] < pr.json
+#
+# pr.json:
+#   open, draft, fork        booleans
+#   labels                   ["name", ...]
+#   files                    [{"path","added","deleted","previous"?}, ...]
+#   head_sha, tested_sha     the head the PR has now and the head the CI tested
+#   merge_state              mergeStateStatus / mergeable_state (CLEAN, BEHIND, UNSTABLE, ...)
+#   behind_by                commits the branch is behind the base, or null when unknown
+#   checks                   [{"id","name","status","conclusion"}, ...] on the head
+#   own_checks               names of the merge job itself (never counted)
+#
+# stdout: action=merge|update|skip, reason=..., rail=..., needs_notice=0|1
+# Exit 0 verdict printed (skip included), 1 cannot decide, 2 usage.
+set -u
+
+CONFIG=".keepwright/rails.conf"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) [ $# -ge 2 ] || { echo "error: --config needs a file" >&2; exit 2; }; CONFIG="$2"; shift 2 ;;
+    *) echo "error: unknown flag $1" >&2; exit 2 ;;
+  esac
+done
+command -v jq >/dev/null || { echo "error: jq is required" >&2; exit 1; }
+[ -r "$CONFIG" ] || { echo "error: rails config not found: $CONFIG" >&2; exit 1; }
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+cfg() { # first value of a single-valued key, with a default
+  local v
+  v="$(awk -v k="$1" '$1 == k { sub(/^[^ \t]+[ \t]+/, ""); print; exit }' "$CONFIG" | tr -d '\r')"
+  printf '%s' "${v:-$2}"
+}
+HOLD_LABEL="$(cfg hold_label hold)"
+PROOF_LABEL="$(cfg proof_label migration-ok)"
+REQUIRED="$(cfg required_check Validators)"
+
+PR="$(cat)"
+printf '%s' "$PR" | jq -e . >/dev/null 2>&1 || { echo "error: stdin is not JSON" >&2; exit 1; }
+
+verdict() { printf 'action=%s\nreason=%s\nrail=%s\nneeds_notice=%s\n' "$1" "$2" "${3:--}" "${4:-0}"; exit 0; }
+get() { printf '%s' "$PR" | jq -r "$1"; }
+has_label() { [ "$(printf '%s' "$PR" | jq --arg l "$1" '(.labels // []) | index($l) != null')" = true ]; }
+
+[ "$(get '.fork == true')" = true ] && verdict skip "fork PR does not merge by itself"
+[ "$(get '.open == true')" = true ] || verdict skip "PR is not open"
+[ "$(get '.draft == true')" = true ] && verdict skip "PR is a draft"
+has_label "$HOLD_LABEL" && verdict skip "label $HOLD_LABEL"
+
+NUMSTAT="$(printf '%s' "$PR" | jq -r '.files[]? | "\(.added // 0)\t\(.deleted // 0)\t\(.path)\t\(.previous // "")"')"
+OUT="$(printf '%s\n' "$NUMSTAT" | bash "$HERE/classify-diff.sh" --config "$CONFIG" --numstat - 2>&1)" \
+  || verdict skip "could not classify the diff: $(printf '%s' "$OUT" | head -1)"
+RAIL="$(printf '%s\n' "$OUT" | sed -n 's/^rail=//p')"
+RAIL_WHY="$(printf '%s\n' "$OUT" | sed -n 's/^reason=//p')"
+NEEDS_PROOF="$(printf '%s\n' "$OUT" | sed -n 's/^needs_proof=//p')"
+NOTICE=0; [ "$RAIL" = gold ] && NOTICE=1
+
+if [ "$NEEDS_PROOF" = 1 ] && ! has_label "$PROOF_LABEL"; then
+  verdict skip "gold track ($RAIL_WHY) cannot be undone by code alone: prove it on a copy, then set the label $PROOF_LABEL" "$RAIL"
+fi
+[ "$(get '.head_sha')" = "$(get '.tested_sha')" ] || verdict skip "the head moved after the tested SHA; the run of the new head decides" "$RAIL"
+
+# Editing the PR body starts a new run and leaves an old `cancelled` check with the same
+# name: the check with the highest id of each name is the one that counts.
+CHECKS="$(printf '%s' "$PR" | jq -c '
+  (.own_checks // []) as $own
+  | [(.checks // [])[] | select(.name as $n | $own | index($n) | not)]
+  | group_by(.name) | map(max_by(.id))')"
+[ "$(printf '%s' "$CHECKS" | jq 'length')" -gt 0 ] || verdict skip "no check found on the head (CI has not started)" "$RAIL"
+BAD="$(printf '%s' "$CHECKS" | jq -r '
+  [.[] | . as $c
+       | if $c.status != "completed" then "check \($c.name) still \($c.status)"
+         elif (["success","skipped","neutral"] | index($c.conclusion // "")) == null then "check \($c.name) finished \($c.conclusion // "without conclusion")"
+         else empty end] | first // empty')" || verdict skip "could not read the checks" "$RAIL"
+[ -z "$BAD" ] || verdict skip "$BAD" "$RAIL"
+OLDIFS="$IFS"; IFS=','
+for need in $REQUIRED; do
+  need="${need#"${need%%[![:space:]]*}"}"; need="${need%"${need##*[![:space:]]}"}"
+  [ -n "$need" ] || continue
+  [ "$(printf '%s' "$CHECKS" | jq --arg n "$need" '[.[] | select(.name == $n and .conclusion == "success")] | length')" -gt 0 ] \
+    || { IFS="$OLDIFS"; verdict skip "required check $need is missing or did not finish with success" "$RAIL"; }
+done
+IFS="$OLDIFS"
+
+STATE="$(get '(.merge_state // "unknown") | ascii_upcase')"
+# UNSTABLE here can only come from the merge job itself still running: every other check was proven green above.
+case "$STATE" in CLEAN|BEHIND|UNSTABLE) ;; *) verdict skip "mergeStateStatus=$STATE (expected CLEAN)" "$RAIL" ;; esac
+BEHIND="$(get '.behind_by // "null"')"
+[ "$BEHIND" != null ] || verdict skip "could not measure how far the branch is behind the base" "$RAIL"
+if [ "$BEHIND" -gt 0 ]; then verdict update "branch $BEHIND commit(s) behind the base" "$RAIL"; fi
+[ "$STATE" != BEHIND ] || verdict skip "state BEHIND with no commit behind: inconsistent read" "$RAIL"
+verdict merge "green CI, $RAIL track ($RAIL_WHY), head equals the tested SHA, branch up to date" "$RAIL" "$NOTICE"
