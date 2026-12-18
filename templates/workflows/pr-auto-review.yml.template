@@ -116,7 +116,7 @@ jobs:
       - name: Summary
         run: |
           FILES=$(wc -l < changed_files.txt)
-          gh pr comment ${{ github.event.pull_request.number }} --body "🤖 **Heuristics done** — $FILES files. Validators (hierarchy + webhook) green. Waiting for Claude review (if token configured) and human approval."
+          gh pr comment ${{ github.event.pull_request.number }} --body "🤖 **Heuristics done** — $FILES files. Validators (hierarchy + webhook) green. The AI review runs on the gold track only; the merge is automatic when the CI is green (.claude/rules/07-safe-merge.md)."
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -139,11 +139,70 @@ jobs:
             echo "has_key=false" >> $GITHUB_OUTPUT
           fi
 
+  # The AI review runs on the gold track only, and only when the PR has no verified contract (see the
+  # `contract` job). Express and standard PRs skip it (a skipped job counts
+  # as green for the merge gate): no runner minutes, no model turn.
+  # The rails come from the DEFAULT branch: policy is judged by what is already merged, never by the PR
+  # being judged. If the classifier cannot run, the PR is treated as gold: when in doubt, review.
+  track:
+    name: Merge track
+    runs-on: {{RUNNER}}
+    outputs:
+      rail: ${{ steps.classify.outputs.rail }}
+      contract: ${{ steps.classify.outputs.contract }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - id: classify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          RAIL=gold
+          FILES="${RUNNER_TEMP:-/tmp}/pr-files.tsv"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+            --jq '.[] | "\(.additions)\t\(.deletions)\t\(.filename)\t\(.previous_filename // "")"' > "$FILES"
+          if OUT=$(bash scripts/classify-diff.sh --numstat - < "$FILES"); then
+            RAIL=$(printf '%s\n' "$OUT" | sed -n 's/^rail=//p')
+            echo "$OUT"
+          else
+            echo "::warning::the classifier could not run; treating the PR as gold so it gets reviewed"
+          fi
+          CONTRACT=$(cut -f3 "$FILES" | grep -E '^\.keepwright/contracts/[^/]+\.contract$' | head -1 || true)
+          echo "rail=$RAIL" >> "$GITHUB_OUTPUT"
+          echo "contract=$CONTRACT" >> "$GITHUB_OUTPUT"
+          echo "Track: $RAIL, contract: ${CONTRACT:-none} (the AI review runs only on gold without a verified contract)"
+
+  # Gold PR that carries a contract: strict type, schema at the border, and a risk test that fails on
+  # the old code. Verified by machine here; with it green the AI review is skipped. A contract that
+  # does not verify turns this check red, which the merge gate reads as "do not merge".
+  contract:
+    name: Contract
+    runs-on: {{RUNNER}}
+    needs: track
+    if: ${{ needs.track.outputs.rail == 'gold' && needs.track.outputs.contract != '' && !github.event.pull_request.draft }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      # The checker comes from the default branch, not from the PR it judges.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .keepwright-policy
+      # CUSTOMIZE: the toolchain the contract commands need (setup-node, setup-bun, install, ...)
+      - name: Verify the contract
+        env:
+          CONTRACT_FILE: ${{ needs.track.outputs.contract }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: bash .keepwright-policy/scripts/contract-check.sh --contract "$CONTRACT_FILE" --base "origin/$BASE_REF"
+
   claude-review:
     name: Claude AI review (informational)
     runs-on: {{RUNNER}}
-    needs: check-key
-    if: ${{ needs.check-key.outputs.has_key == 'true' && !github.event.pull_request.draft }}
+    needs: [check-key, track, contract]
+    if: ${{ !cancelled() && needs.check-key.outputs.has_key == 'true' && needs.track.outputs.rail == 'gold' && needs.contract.result != 'success' && !github.event.pull_request.draft }}
     timeout-minutes: 20
     # Prerequisites (check BEFORE the workflow runs):
     #

@@ -181,6 +181,7 @@ function gatherSignals(root: string): StackSignals {
     hasCargoToml: has("Cargo.toml"),
     hasDockerfile: has("Dockerfile"),
     hasSupabaseDir: has("supabase"),
+    hasWranglerConfig: ["wrangler.toml", "wrangler.json", "wrangler.jsonc"].some(has),
     isMonorepo,
     isStaticSite,
   };

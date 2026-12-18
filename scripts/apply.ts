@@ -81,6 +81,13 @@ function loadConfig(path: string): KeepwrightConfig {
       "config missing required fields (project, repo, stack, deploy)",
     );
   }
+  // CI runs on GitHub-hosted runners by default. A self-hosted pool is only allowed with the reason
+  // written down (the numbers that made it win), because the queue of a busy machine is part of the PR time.
+  if (cfg.runner === "self-hosted" && !(cfg.runnerReason ?? "").trim()) {
+    throw new Error(
+      "runner is self-hosted but runnerReason is empty: write why (measured time and cost against the hosted runner), or use runner: github",
+    );
+  }
   return cfg;
 }
 
@@ -222,6 +229,22 @@ function buildMapping(config: KeepwrightConfig): { src: string; dest: string }[]
     pairs.push({
       src: t(join("scripts", f)),
       dest: join("scripts", f.replace(/\.template$/, "")),
+    });
+  }
+
+  // Project policy and hooks: keepwright/*.template → .keepwright/* (rails.conf, deploy.conf.sh)
+  for (const f of listDir(t("keepwright"))) {
+    pairs.push({
+      src: t(join("keepwright", f)),
+      dest: join(".keepwright", f.replace(/\.template$/, "")),
+    });
+  }
+
+  // A self-hosted runner needs its reason written in the repo (see loadConfig).
+  if (config.runner === "self-hosted") {
+    pairs.push({
+      src: t(join("keepwright", "runner", "runner.md.template")),
+      dest: join(".keepwright", "runner.md"),
     });
   }
 

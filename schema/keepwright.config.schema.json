@@ -55,6 +55,7 @@
         "docker-ghcr",
         "npm-publish",
         "static-pages",
+        "cloudflare-workers",
         "none"
       ],
       "description": "Deploy variant chosen by stack; selects the deploy workflow template."
@@ -65,8 +66,12 @@
         "self-hosted",
         "github"
       ],
-      "default": "self-hosted",
-      "description": "GitHub Actions runner target. self-hosted keeps CI minutes at zero."
+      "default": "github",
+      "description": "GitHub Actions runner target. github (hosted) is the default. self-hosted only with runnerReason: the project's CI_RUNS_ON variable points at the pool."
+    },
+    "runnerReason": {
+      "type": "string",
+      "description": "Required when runner is self-hosted: why the local pool wins against the hosted runner, with the measured time and cost. Written to .keepwright/runner.md."
     },
     "auth": {
       "type": "string",

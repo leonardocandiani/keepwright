@@ -1,0 +1,41 @@
+# {{PROJECT}}: merge rails. Read by scripts/classify-diff.sh and scripts/automerge-gate.sh.
+# Installed by keepwright. Edit freely; see .claude/rules/07-safe-merge.md.
+#
+# Rails (decided from the diff, never from the author):
+#   express   up to max_files files and max_lines changed lines, no risk path
+#   standard  everything else with no risk path
+#   gold      touches a risk path. Merges on green CI like the others, and the
+#             PR gets a notice after the merge with the rollback command ready
+#   A `proof` path is gold AND stays out of the automatic merge until the PR
+#   carries the proof label: it cannot be undone with code alone, so someone
+#   proves it on a copy first and then sets the label.
+#
+# This file is itself a risk path (see the last rules). The gate reads it from
+# the base branch, so a PR cannot loosen the rails it is judged by.
+#
+# Line formats (one per line, `#` starts a comment):
+#   max_files <n>
+#   max_lines <n>
+#   required_check <name>[,<name>...]   checks that must exist and be green on the PR head
+#   hold_label <name>                   keeps a PR out of the automatic merge
+#   proof_label <name>                  releases a `proof` path
+#   risk  <word> <ERE>                  path pattern (POSIX ERE, matched against the whole path)
+#   proof <word> <ERE>
+# Blank patterns are refused. A config with no risk or proof rule is refused:
+# without them gold is unreachable and every PR would look safe.
+
+max_files 3
+max_lines 150
+required_check Validators
+hold_label hold
+proof_label migration-ok
+
+proof migrations (^|/)(migrations?|prisma/migrations|drizzle|supabase/migrations|db/migrate|alembic/versions)/|\.sql$
+
+risk secrets (^|/)\.env(\.|$)|secret|credential|keyfence|\.pem$|\.key$
+risk auth (^|/)(auth|oauth|login|session|sso)([-_./]|$)|(^|/)[^/]*(auth|oauth)[^/]*\.(ts|tsx|js|jsx|py|go|rb|rs|java|php)$
+risk payments (^|/)[^/]*(payment|billing|checkout|invoice|stripe|pagamento|cobranca|faturamento)[^/]*(/|\.[a-z]+$)|(^|[-_/])pix([-_./]|$)
+risk third-party-send (^|/)(send|sender|outbound|notify|notifications?|webhooks?-out|messaging|mailer|email)s?/|(^|/)[^/]*(sender|mailer)[^/]*\.[a-z]+$
+risk infra (^|/)(infra|infrastructure|terraform|k8s|kubernetes|helm|deploy|docker|ansible|pulumi)/|(^|/)(Dockerfile|docker-compose[^/]*\.ya?ml|[^/]*\.tf)$
+risk workflows ^\.github/(workflows|actions)/|^\.github/CODEOWNERS$
+risk own-gates ^(scripts/(validators|hooks)/|scripts/(classify-diff|automerge|automerge-gate|deploy|deploy-watch|gh-pr-merge-safe|flow-measure)[^/]*$|lefthook\.yml$|\.claude/(settings[^/]*\.json|hooks/|rules/07-safe-merge\.md$)|\.keepwright/(rails\.conf|deploy\.conf\.sh)$)

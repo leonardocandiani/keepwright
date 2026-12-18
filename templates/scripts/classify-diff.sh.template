@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# classify-diff.sh: put a diff on a merge rail (express, standard or gold).
+# Rule: .claude/rules/07-safe-merge.md. Rules and limits: .keepwright/rails.conf
+#
+#   bash scripts/classify-diff.sh [--base origin/main]      git diff base...HEAD (default)
+#   bash scripts/classify-diff.sh --numstat FILE|-          lines: added<TAB>deleted<TAB>path[<TAB>previous path]
+#   bash scripts/classify-diff.sh --config FILE             rails config (default .keepwright/rails.conf)
+#
+# stdout: key=value lines: rail, reason, needs_proof (0|1), files, lines.
+# Exit 0 classified, 1 cannot classify (empty diff, unusable config, git failed), 2 usage.
+# Plain bash 3.2 (no mapfile, no associative arrays) and grep -E: runs on any stack.
+set -u
+
+CONFIG=".keepwright/rails.conf"
+BASE="origin/main"
+NUMSTAT=""
+
+die() { printf 'error: %s\ncode: %s\n' "$1" "$2" >&2; exit "${3:-1}"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ $# -ge 2 ] || die "--base needs a ref" USAGE 2; BASE="$2"; shift 2 ;;
+    --numstat) [ $# -ge 2 ] || die "--numstat needs a file or -" USAGE 2; NUMSTAT="$2"; shift 2 ;;
+    --config) [ $# -ge 2 ] || die "--config needs a file" USAGE 2; CONFIG="$2"; shift 2 ;;
+    -h|--help) sed -n 3,12p "$0"; exit 0 ;;
+    *) die "unknown flag $1" USAGE 2 ;;
+  esac
+done
+
+[ -r "$CONFIG" ] || die "rails config not found: $CONFIG" NO_CONFIG
+
+MAX_FILES=3
+MAX_LINES=150
+RULES=""   # one rule per line: kind<TAB>word<TAB>ERE
+NL='
+'
+while IFS= read -r line || [ -n "$line" ]; do
+  line="${line%$'\r'}"
+  line="${line#"${line%%[![:space:]]*}"}"
+  case "$line" in ''|'#'*) continue ;; esac
+  kind="${line%% *}"
+  rest="${line#"$kind"}"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  case "$kind" in
+    max_files) case "$rest" in ''|*[!0-9]*) die "max_files must be a number" BAD_CONFIG ;; esac; MAX_FILES="$rest" ;;
+    max_lines) case "$rest" in ''|*[!0-9]*) die "max_lines must be a number" BAD_CONFIG ;; esac; MAX_LINES="$rest" ;;
+    risk|proof)
+      word="${rest%% *}"
+      ere="${rest#"$word"}"
+      ere="${ere#"${ere%%[![:space:]]*}"}"
+      [ -n "$word" ] && [ -n "$ere" ] || die "$kind rule needs a word and a pattern: $line" BAD_CONFIG
+      RULES="${RULES}${kind}	${word}	${ere}${NL}"
+      ;;
+    *) ;;
+  esac
+done < "$CONFIG"
+
+[ -n "$RULES" ] || die "$CONFIG has no risk or proof rule: gold would be unreachable" BAD_CONFIG
+
+if [ -n "$NUMSTAT" ]; then
+  if [ "$NUMSTAT" = "-" ]; then INPUT="$(cat)"; else INPUT="$(cat "$NUMSTAT")" || die "cannot read $NUMSTAT" BAD_INPUT; fi
+else
+  # --no-renames: a rename shows up as `{a => b}` otherwise and escapes the ^ anchors.
+  INPUT="$(git diff --numstat --no-renames "$BASE...HEAD" 2>&1)" || die "git diff failed: $INPUT" GIT_FAILED
+fi
+
+FILES=0
+LINES=0
+REASONS=""
+PROOF=0
+GOLD=0
+while IFS="$(printf '\t')" read -r added deleted path previous || [ -n "${path:-}" ]; do
+  [ -n "${path:-}" ] || continue
+  FILES=$((FILES + 1))
+  case "$added" in ''|*[!0-9]*) added=0 ;; esac     # binary files report "-"
+  case "$deleted" in ''|*[!0-9]*) deleted=0 ;; esac
+  LINES=$((LINES + added + deleted))
+  while IFS="$(printf '\t')" read -r kind word ere; do
+    [ -n "$kind" ] || continue
+    hit=0
+    printf '%s\n' "$path" | grep -Eq -- "$ere" && hit=1
+    if [ "$hit" = 0 ] && [ -n "${previous:-}" ]; then printf '%s\n' "$previous" | grep -Eq -- "$ere" && hit=1; fi
+    [ "$hit" = 1 ] || continue
+    GOLD=1
+    [ "$kind" = "proof" ] && PROOF=1
+    case ",$REASONS," in *",$word,"*) ;; *) REASONS="${REASONS:+$REASONS,}$word" ;; esac
+  done <<EOF_RULES
+$RULES
+EOF_RULES
+done <<EOF_INPUT
+$INPUT
+EOF_INPUT
+
+[ "$FILES" -gt 0 ] || die "empty diff: nothing to classify" EMPTY_DIFF
+
+if [ "$GOLD" = 1 ]; then
+  RAIL=gold; REASON="touches ${REASONS//,/, }"
+elif [ "$FILES" -le "$MAX_FILES" ] && [ "$LINES" -le "$MAX_LINES" ]; then
+  RAIL=express; REASON="$FILES file(s) and $LINES line(s), no risk path"
+else
+  RAIL=standard; REASON="$FILES file(s) and $LINES line(s), no risk path"
+fi
+printf 'rail=%s\nreason=%s\nneeds_proof=%s\nfiles=%s\nlines=%s\n' "$RAIL" "$REASON" "$PROOF" "$FILES" "$LINES"

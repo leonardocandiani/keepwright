@@ -1,129 +1,111 @@
-# keepwright:managed — installed by /keepwright:setup. Edit freely; the
+# keepwright:managed. Installed by /keepwright:setup. Edit freely; the
 # audit looks for this marker to tell this file apart from one you already had.
-name: PR Auto-Merge (Tier S)
+name: Auto-merge
 
-# Auto-approves + auto-merges ONLY Tier S PRs (inert content):
-# docs, chronology, fronts. Fail-safe by exclusion: 1 file outside the
-# allowlist → aborts, falls back to the human flow. See .claude/rules/07-safe-merge.md.
+# Merges a PR on its own when the CI is green, on every rail (express, standard, gold).
+# The decision is scripts/automerge-gate.sh, the rails are .keepwright/rails.conf, the rule is
+# .claude/rules/07-safe-merge.md. CI stays a separate check: this workflow never runs tests, it only
+# reads their result.
 #
-# Triggered via workflow_run after CI completes (ensures CI is green first).
+# It runs again whenever something that can change the verdict finishes: the CI, the review workflow
+# (a check still pending makes the gate skip, and the last one to finish must wake it up), or a label.
+#
+# Why our own gate and not `gh pr merge --auto`: on a private repository without branch protection with
+# required checks (GitHub Pro, or a public repo) `--auto` merges at once, without waiting for the CI.
+# The gate checks the checks itself and ties the merge to the SHA the CI tested (--match-head-commit).
+# If your branch protection requires the checks, `--auto` is a fine alternative; the setup tells which case you are in.
+#
+# POLICY COMES FROM THE DEFAULT BRANCH: the checkout below is the default branch, never the PR. A PR that
+# edits scripts/automerge*.sh, scripts/classify-diff.sh or .keepwright/rails.conf is judged by the version
+# already merged, and those files are risk paths (gold) anyway.
+#
+# Repository settings: variable AUTOMERGE=off is the kill switch. Optional secret AUTOMERGE_TOKEN (a PAT):
+# without it a branch that is behind is not updated (a push by GITHUB_TOKEN triggers no CI) and the deploy
+# workflow is dispatched by hand after the merge (variable DEPLOY_WORKFLOW, default deploy-main.yml).
 
 on:
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "PR Auto-Review"]
     types: [completed]
+  pull_request:
+    types: [labeled, unlabeled, ready_for_review]
 
 permissions:
   contents: write
   pull-requests: write
+  checks: read
+  actions: write
+
+concurrency:
+  group: auto-merge-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+  cancel-in-progress: false
 
 jobs:
   auto-merge:
-    if: >
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request'
+    name: Auto-merge
     runs-on: {{RUNNER}}
+    if: >
+      vars.AUTOMERGE != 'off' && (
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository)
+      )
     steps:
-      # Only the shared pattern file, so the gate reads the same secret shapes
-      # as every other check instead of carrying its own copy. A sparse checkout
-      # keeps this job as light as it was.
-      - name: Fetch the shared secret patterns
+      - name: Checkout the policy (default branch, not the PR)
         uses: actions/checkout@v5
         with:
-          sparse-checkout: scripts/validators/secret-patterns.ere
-          sparse-checkout-cone-mode: false
+          ref: ${{ github.event.repository.default_branch }}
 
-      - name: Resolve PR
+      - name: Resolve the PR and the tested SHA
         id: pr
-        # SECURITY: a branch name is not a safe literal. Git allows `;`, `$`,
-        # `&` and quotes in a ref, and a `${{ }}` expression is substituted into
-        # the script text before bash parses it, so a crafted branch name would
-        # break out of the quoting. It travels through env instead.
+        # A branch name is not a safe literal: everything from the event travels through env.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          WR_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUM: ${{ github.event.pull_request.number }}
         run: |
           set -eu
-          PR=$(gh pr list -R "$GITHUB_REPOSITORY" \
-            --head "$HEAD_BRANCH" \
-            --state open --json number,isDraft,author -q '.[0]')
-          if [ -z "$PR" ] || [ "$PR" = "null" ]; then
-            echo "skip=1" >> $GITHUB_OUTPUT; exit 0
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            SHA="$PR_SHA"; N="$PR_NUM"
+          else
+            SHA="$WR_SHA"; N="$WR_PR"
+            if [ -z "$N" ]; then
+              N=$(gh pr list -R "$GITHUB_REPOSITORY" --search "$SHA" --state open --json number -q '.[0].number // empty')
+            fi
           fi
-          echo "number=$(echo "$PR" | jq -r .number)" >> $GITHUB_OUTPUT
-          echo "draft=$(echo "$PR" | jq -r .isDraft)" >> $GITHUB_OUTPUT
-          echo "author=$(echo "$PR" | jq -r .author.login)" >> $GITHUB_OUTPUT
+          if [ -z "${N:-}" ]; then
+            echo "No open PR for $SHA; nothing to merge."; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "number=$N" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Secret scan of the diff
+        id: secrets
+        if: steps.pr.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-
-      - name: Gate (allowlist + draft + author + secrets)
-        id: gate
-        if: steps.pr.outputs.skip != '1'
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           set -e
-          N=${{ steps.pr.outputs.number }}
-          if [ "${{ steps.pr.outputs.draft }}" = "true" ]; then
-            echo "Draft, skip."; echo "ok=0" >> $GITHUB_OUTPUT; exit 0
-          fi
-          # Authors whose PRs may auto-merge when the diff is Tier S.
-          #
-          # Two bugs used to live on this line. The bot's login is
-          # `github-actions[bot]`, never `app/github-actions`, so that
-          # alternative matched nothing; and `[bot]` unquoted in a case pattern
-          # is a bracket expression matching one of b, o, t, so it has to be
-          # quoted to compare literally. {{REPO_OWNER}} is the owner, which in
-          # an org is the org name and not any human's login, so the maintainer
-          # login is listed too. Add your co-maintainers here.
-          AUTHOR="${{ steps.pr.outputs.author }}"
-          case "$AUTHOR" in
-            "{{REPO_OWNER}}"|"{{MAINTAINER}}"|"github-actions[bot]") ;;
-            *) echo "Author $AUTHOR is outside the auto-merge allowlist; the PR goes through the human flow."
-               echo "ok=0" >> $GITHUB_OUTPUT; exit 0;;
-          esac
-          BAD=0
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              docs/*|.planning/workstreams/*|build-log.md|.project-structure.md|.todos-report.md) ;;
-              *) echo "Outside Tier S: $f"; BAD=1;;
-            esac
-          done < <(gh pr view "$N" -R "$GITHUB_REPOSITORY" --json files -q '.files[].path')
-          if [ "$BAD" = "1" ]; then
-            echo "Diff touches Tier H. Human flow."
-            echo "ok=0" >> $GITHUB_OUTPUT; exit 0
-          fi
-          # `grep -f` treats EVERY line of a pattern file as a pattern, including
-          # blank lines (which match everything) and comments (which can break the
-          # parser outright). The shared file is documented for the humans who
-          # edit it, so strip those first. This is the portable form: no process
-          # substitution, works on GNU and BSD grep alike.
+          # `grep -f` treats EVERY line of a pattern file as a pattern, including blank lines (which
+          # match everything) and comments. The shared file is documented for humans, so strip those first.
           PAT="${RUNNER_TEMP:-/tmp}/secret-patterns.ere"
           grep -vE '^[[:space:]]*(#|$)' scripts/validators/secret-patterns.ere > "$PAT"
-          if gh pr diff "$N" -R "$GITHUB_REPOSITORY" \
-             | grep -qE -f "$PAT"; then
-            echo "Secret in diff. Blocked."
-            echo "ok=0" >> $GITHUB_OUTPUT; exit 0
+          if gh pr diff "$PR_NUMBER" -R "$GITHUB_REPOSITORY" | grep -E '^\+' | grep -qE -f "$PAT"; then
+            echo "A credential shape is in the diff. Blocked; the PR stays for a human."
+            echo "blocked=1" >> "$GITHUB_OUTPUT"
           fi
-          echo "ok=1" >> $GITHUB_OUTPUT
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Approve + squash merge
-        if: steps.gate.outputs.ok == '1'
-        # KNOWN LIMIT of the approve, do not treat it as the gate. GitHub refuses
-        # `--approve` on a PR the same identity authored ("Can not approve your
-        # own pull request"), and a review left by GITHUB_TOKEN does not count
-        # toward a required-approvals branch protection rule. So the approve is
-        # a courtesy annotation, not the thing that makes the merge legal: what
-        # actually gates this workflow is the Tier S file allowlist, the author
-        # allowlist, the secret grep and a green CI, all checked above. The
-        # approve is allowed to fail without taking the merge down with it, and
-        # if the merge itself is blocked, that block is the correct outcome.
-        run: |
-          set -e
-          N=${{ steps.pr.outputs.number }}
-          if ! gh pr review "$N" -R "$GITHUB_REPOSITORY" --approve \
-                 --body "Tier S (inert content). CI green, no secret, trusted author. Auto-approved (07-safe-merge.md)."; then
-            echo "note: the approve was refused (self-authored PR, or a token that cannot review). Continuing to the merge, which branch protection still governs."
-          fi
-          gh pr merge "$N" -R "$GITHUB_REPOSITORY" --squash --delete-branch
+      - name: Decide and merge
+        if: steps.pr.outputs.skip != '1' && steps.secrets.outputs.blocked != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          DEPLOY_WORKFLOW: ${{ vars.DEPLOY_WORKFLOW || 'deploy-main.yml' }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          TESTED_SHA: ${{ steps.pr.outputs.sha }}
+        run: bash scripts/automerge.sh --pr "$PR_NUMBER" --sha "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --own "Auto-merge"

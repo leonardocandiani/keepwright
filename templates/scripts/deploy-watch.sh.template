@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# keepwright:managed
+# deploy-watch.sh: for a runtime that lives on a machine. Every N seconds it asks the remote for the tip
+# of the branch (git ls-remote: one cheap request, no fetch, no inbound webhook, no new secret) and,
+# when the tip is not what is installed, runs scripts/deploy.sh: the same script the deploy workflow runs.
+# Rule: .claude/rules/07-safe-merge.md
+#
+#   bash scripts/deploy-watch.sh [--interval 60] [--once] [--max-failures 3]
+#
+# Run it under launchd, systemd or a supervisor. --once checks one time and exits (cron-friendly).
+# It never loops quietly: every deploy attempt prints a line, and after --max-failures failed deploys in
+# a row it exits 1 so the supervisor and a human see it. A failed SHA is paused by deploy.sh, so the same
+# commit is not retried every minute.
+set -uo pipefail
+
+INTERVAL=60; ONCE=0; MAX_FAILS=3
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --interval) INTERVAL="${2:-}"; shift ;;
+    --once) ONCE=1 ;;
+    --max-failures) MAX_FAILS="${2:-}"; shift ;;
+    *) echo "error: unknown flag $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$INTERVAL$MAX_FAILS" in ''|*[!0-9]*) echo "error: --interval and --max-failures take numbers" >&2; exit 2 ;; esac
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONF="${DEPLOY_CONF:-$ROOT/.keepwright/deploy.conf.sh}"
+# shellcheck source=/dev/null
+. "$CONF" || { echo "error: cannot read $CONF" >&2; exit 1; }
+[ "${DEPLOY_CONFIGURED:-0}" = 1 ] || { echo "deploy-watch: not configured (fill in $CONF)"; exit 0; }
+BRANCH="${DEPLOY_BRANCH:-main}"
+FAILS=0
+
+while :; do
+  REMOTE="$(git -C "$ROOT" ls-remote origin "refs/heads/$BRANCH" 2>/dev/null | cut -f1)"
+  if [ -z "$REMOTE" ]; then
+    echo "deploy-watch: $(date -u +%H:%M:%SZ) ls-remote failed; trying again in ${INTERVAL}s" >&2
+  elif [ "$REMOTE" != "$(hook_installed_sha 2>/dev/null | tr -d '[:space:]')" ] && [ "$REMOTE" != "$(tr -d '[:space:]' < "$DEPLOY_STATE_DIR/paused" 2>/dev/null)" ]; then
+    echo "deploy-watch: $(date -u +%H:%M:%SZ) ${REMOTE:0:7} is not installed: deploying"
+    if bash "$ROOT/scripts/deploy.sh"; then FAILS=0; else FAILS=$((FAILS + 1)); echo "deploy-watch: deploy failed ($FAILS of $MAX_FAILS)" >&2; fi
+    if [ "$FAILS" -ge "$MAX_FAILS" ]; then echo "deploy-watch: $MAX_FAILS failed deploys in a row; stopping" >&2; exit 1; fi
+  fi
+  [ "$ONCE" = 1 ] && exit 0
+  sleep "$INTERVAL"
+done

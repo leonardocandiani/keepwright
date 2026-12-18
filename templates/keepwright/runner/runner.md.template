@@ -1,0 +1,9 @@
+# Why this repo's CI uses a self-hosted runner
+
+CI runs on GitHub-hosted runners unless the repository variable `CI_RUNS_ON` points at a pool.
+This repo has the pool, and this is the reason (measured, same round, hosted against local):
+
+{{RUNNER_REASON}}
+
+Deleting the variable (`gh variable delete CI_RUNS_ON`) sends every job back to `ubuntu-latest`
+with no PR. Re-measure when the reason may have changed: the queue of a busy machine counts.
