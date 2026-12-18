@@ -206,7 +206,6 @@ jobs:
             "templates/keepwright/rails.conf.template"
             "templates/keepwright/deploy.conf.sh.template"
             "templates/keepwright/customer-facing.conf.template"
-            "templates/keepwright/runner/runner.md.template"
             "templates/workflows/deploy-main.yml.template"
             "templates/workflows/deploy/cloudflare-workers.yml.template"
             "templates/validators/validate-no-subscription-login.ts.template"

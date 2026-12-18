@@ -32,8 +32,6 @@ export interface KeepwrightConfig {
     | "cloudflare-workers"
     | "none";
   runner?: "self-hosted" | "github";
-  /** Required when runner is self-hosted: why the local pool beats the hosted runner, with the numbers. */
-  runnerReason?: string;
   auth?: "oauth" | "apikey";
   criticalFiles?: string[];
   issues?: {
@@ -122,7 +120,6 @@ export function buildPlaceholderMap(
     // GITHUB_TOKEN; `off` makes the triage workflow a no-op via its top-level if.
     ISSUES_TRIAGE: config.issues?.triage ?? "github-models",
     TRIAGE_MODEL: config.issues?.model ?? "openai/gpt-4o-mini",
-    RUNNER_REASON: (config.runnerReason ?? "").trim(),
     CURRENT_DATE: today,
     DATE_YYYY_MM_DD: today,
     DATE: today,

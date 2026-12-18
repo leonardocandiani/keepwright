@@ -43,14 +43,13 @@ nowhere.
    - **Stack** — confirm detected or correct it
    - **Deploy**: vercel | supabase-functions | docker-ghcr | npm-publish | static-pages | cloudflare-workers | none
      (`cloudflare-workers` is detected from a `wrangler.toml|json|jsonc` at the root)
-   - **Runner**: **github (hosted, the default)** | self-hosted. Every job reads `runs-on`
-     from the repository variable `CI_RUNS_ON` and falls back to `ubuntu-latest` when it is
-     unset. Choose self-hosted only with a reason written down: set `runnerReason` in the
-     config (measured time and cost against the hosted runner; the engine refuses
-     `self-hosted` without it and writes it to `.keepwright/runner.md`). A busy machine's
-     queue becomes part of every PR's time. Then bring the runner up with
-     `scripts/setup-self-hosted-runner.sh` and finish with the `gh variable set CI_RUNS_ON ...`
-     line it prints; deleting the variable sends the repo back to GitHub-hosted runners.
+   - **Runner**: keep the runner the repo already uses (self-hosted when it has one); never switch it
+     to save time. The hosted runner enters only when the repo is public or fits the free quota, and that
+     is stated to the user. Either way every job reads `runs-on` from the repository variable
+     `CI_RUNS_ON` and falls back to `ubuntu-latest` when it is unset. For self-hosted, bring the runner
+     up with `scripts/setup-self-hosted-runner.sh` and finish with the
+     `gh variable set CI_RUNS_ON ...` line it prints; deleting the variable
+     sends the repo back to GitHub-hosted runners without a PR.
    - **Auth** — oauth (subscription token, no metered cost) | apikey (pay per use)
    - **Critical files / custom validators** — optional, multi-select
 
@@ -107,7 +106,8 @@ nowhere.
    return to step 2 with `deploy: cloudflare-workers`. The second option is the **AI app mold**
    (`templates/cloudflare/ai-app/`: a skeleton with the wiring points of a WhatsApp attendant, and the rule
    that a customer-facing agent uses an API key through the AI Gateway). Check any Cloudflare name in the
-   current docs before you write it.
+   current docs before you write it. **Cost rule: a tool or service that brings a new cost does not enter a
+   mold without the owner's decision**; the molds list what they left out for that reason.
 
 6. **Derive patterns (optional, repos with real code).** Run the derive-patterns
    workflow (`scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/derive-patterns.js"`) to

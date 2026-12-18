@@ -33,6 +33,8 @@ a repo is missing and `/keepwright:setup --mode maintain` to add it.
 - **Cloudflare**: stack and deploy `cloudflare-workers` (`wrangler deploy`, health proof, `wrangler rollback`),
   and molds for new projects in `templates/cloudflare/` (base, and an AI app skeleton for a WhatsApp attendant)
   that point at the official `cloudflare/templates`.
+- **Cost rule**: a tool or service that brings a new cost does not enter a mold without the owner's decision. The AI app mold
+  keeps transcription on Groq and leaves out Workers AI Whisper, Containers, AI Search, Vectorize, Workflows and Workers Logs.
 - **`validate-no-subscription-login`** (observe mode): a customer-facing agent must use an API key through the
   AI Gateway, never a Claude Code or Codex subscription login. Paths in `.keepwright/customer-facing.conf`.
 - `/keepwright:audit` checks that the three rails exist and are reachable, with a probe on the installed classifier.
@@ -43,7 +45,6 @@ a repo is missing and `/keepwright:setup --mode maintain` to add it.
 - **The review runs on the gold rail only**, and only when the PR has no verified contract.
 - **`pr-auto-merge.yml` is the rails flow.** The old Tier S version (inert changes only, everyone else human) is gone
   from the templates; the rules, CLAUDE.md, REVIEW.md and README follow.
-- **The runner default is GitHub-hosted.** `self-hosted` needs `runnerReason`, written to `.keepwright/runner.md`.
 
 ## [2.3.1] - 2026-09-29
 

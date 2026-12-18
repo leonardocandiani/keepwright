@@ -5,6 +5,11 @@ points at the official template and says what keepwright adds on top (rails, mer
 Every name below was checked against the Cloudflare docs on 2026-12-18; Cloudflare moves fast, so re-check
 a name in the linked page before you rely on it.
 
+## Cost rule
+
+A tool or service that brings a new cost does not enter a mold without the owner's decision. The molds use what runs on
+the plan the project already pays; whatever would add a bill is listed as left out, with the reason.
+
 ## Base mold (default)
 
 | Layer | Default | Leave it only when |

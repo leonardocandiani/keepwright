@@ -4,9 +4,10 @@ import { Hono } from "hono";
 type Env = {
   INBOX: Queue;
   MEDIA: R2Bucket;
-  AI: Ai;
+  DB: D1Database;
   CONVERSATION: DurableObjectNamespace;
   WEBHOOK_SECRET: string;
+  GROQ_API_KEY: string; // transcription stays on Groq
   AI_GATEWAY_URL: string; // https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/anthropic
   ANTHROPIC_API_KEY: string; // an API key, never a subscription login (see README, the rule)
   CF_AIG_TOKEN: string;
@@ -26,7 +27,7 @@ export default {
   async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
     for (const msg of batch.messages) {
       // WIRE 2: drop a repeated message by its id, store media in env.MEDIA, then hand it to the agent of that phone.
-      // WIRE 3: audio goes to env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: <base64> }).
+      // WIRE 3: audio goes to Groq with env.GROQ_API_KEY (the current integration), not to Workers AI.
       // WIRE 4: const agent = await getAgentByName(env.CONVERSATION, <phone>); await agent.<method>(msg.body);
       msg.ack();
     }
@@ -34,4 +35,3 @@ export default {
 };
 
 // WIRE 4 and 8: export class Conversation extends Agent<Env, State> { ... } with this.sql, this.setState and hibernating WebSockets.
-// WIRE 9: export class LongFlow extends WorkflowEntrypoint<Env, Params> { async run(event, step) { ... } }

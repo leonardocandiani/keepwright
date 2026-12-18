@@ -222,10 +222,13 @@ to checks that run on every PR.
   checks the tip of main every 60 s with `git ls-remote` and runs the same script, with no inbound webhook and no new secret.
 - **Measure**: `/keepwright:flow` (or `bash scripts/flow-measure.sh`) shows opened, CI green, merged and live per PR, with the
   median and p90 per rail.
-- **Runner**: CI runs on GitHub-hosted runners by default. A self-hosted pool (`CI_RUNS_ON`) needs `runnerReason` in the config
-  and is written to `.keepwright/runner.md`.
+- **Runner**: unchanged. CI keeps the runner the repo already has (self-hosted when it has one) through `CI_RUNS_ON`; the hosted
+  runner enters only for a public repo or one inside the free quota, and the setup says so.
 - **New project on Cloudflare**: Workers + Hono, Vite + React or HTMX, D1 and Durable Objects, by pointing at the official
   `cloudflare/templates`, plus a `cloudflare-workers` deploy variant (`wrangler deploy`, health proof, `wrangler rollback`).
+
+**Cost rule.** A tool or service that brings a new cost does not enter a keepwright mold without the owner's decision. The molds
+only use what runs on the plan the project already pays, and each one lists what it left out for that reason.
 
 Run `/keepwright:audit` to see whether a repo has the three rails: it classifies synthetic diffs with the installed classifier
 and reports each rail that is not reachable. Detail in `templates/rules/07-safe-merge.md.template`.

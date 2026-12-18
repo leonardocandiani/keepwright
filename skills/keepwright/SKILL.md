@@ -71,7 +71,7 @@ validator needs no declaration either: drop a `validate-*.ts` in
   fallback, run on the gold rail only), `@claude` mention, an automatic merge on a
   green CI through three rails picked by the diff (express, standard, gold), a deploy
   the merge starts (health proof, automatic rollback), and a stack-picked deploy
-  workflow. CI runs on hosted runners by default; a self-hosted pool needs a written reason.
+  workflow. The runner the repo already has is kept.
 - **Validators** (`scripts/validators/`) — anti-secrets, CLAUDE.md equalization,
   epistemic hierarchy, webhook-active, empirical-proof, plus project-specific ones.
 - **Hooks** (lefthook) + portable generators.

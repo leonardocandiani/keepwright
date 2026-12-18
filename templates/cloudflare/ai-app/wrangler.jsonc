@@ -1,10 +1,9 @@
 // Skeleton. Replace every name between < > and fill ids from `wrangler d1 create`, `wrangler r2 bucket create`, `wrangler queues create`.
+// No Workers AI binding, Workflows or observability on purpose: they bring a new cost (see README, "Left out on purpose").
 {
   "name": "<worker-name>",
   "main": "src/index.ts",
   "compatibility_date": "<today, YYYY-MM-DD>",
-  "observability": { "enabled": true },
-  "ai": { "binding": "AI" },
   "d1_databases": [{ "binding": "DB", "database_name": "<db-name>", "database_id": "<id>" }],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "<bucket>" }],
   "queues": {
@@ -13,6 +12,5 @@
   },
   "durable_objects": { "bindings": [{ "name": "CONVERSATION", "class_name": "Conversation" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Conversation"] }],
-  "workflows": [{ "binding": "LONG_FLOW", "name": "<workflow-name>", "class_name": "LongFlow" }],
   "triggers": { "crons": [] }
 }

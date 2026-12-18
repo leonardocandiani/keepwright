@@ -96,6 +96,11 @@ Accepted types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`,
 - A rule of the rails changes in `templates/keepwright/rails.conf.template`, with a case in `tests/classify.test.sh`.
 - A new rule that can block starts in `mode observe`.
 
+### Cost rule
+
+A tool or service that brings a new cost does not enter a template or a mold without the owner's decision.
+Say in the PR what it costs and who pays; if there is no decision, leave it out and list it under "left out".
+
 ## PR principles
 
 1. **Equalization**: a new rule or a moved template means an update to
