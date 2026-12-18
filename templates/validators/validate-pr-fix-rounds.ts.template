@@ -1,0 +1,113 @@
+#!/usr/bin/env bun
+/**
+ * validate-pr-fix-rounds.ts: checks the PR body written by the "fix until clean" step
+ * (`/keepwright:clean`, rule: .claude/rules/04-pr-flow.md).
+ *
+ * The step: an independent reviewer reads the diff, every accepted finding becomes a failing test, then the fix,
+ * then a fresh review. At most 3 rounds. What is left goes in the PR body under `## Não resolvido`, one finding per line.
+ *
+ * It fails (exit 1) when the body:
+ *   1. mentions "rodada N" / "round N" but has no `## Não resolvido` (or `## Unresolved`) section;
+ *   2. mentions a round above 3;
+ *   3. says it is clean ("limpo", "clean", "sem achados", "no findings") while that section still lists an item.
+ *
+ * A body with no round mention is not touched: the step is opt-in, so a PR that never ran it passes.
+ *
+ * Input: PR_BODY (env), or --body-file <path>. Without either it SKIPs (pre-push has no PR yet).
+ * Text inside code fences and inline code is ignored, so pasted tool output cannot trip the checks.
+ * Exit 0 ok or skipped, 1 rejected, 2 usage.
+ */
+import { readFileSync } from "node:fs";
+
+const MAX_ROUNDS = 3;
+const SECTION = /^#{1,6}\s*(n[aã]o resolvido|unresolved)\b[^\n]*$/i;
+const NONE_ITEM = /^(?:nenhum|nenhuma|none|n\/a|nada|-)(?:\s+(?:achados?|itens?|pendente|pendentes|em aberto|a declarar|findings?|left))?\.?$/i;
+const CLEAN_WORDS = /\b(?:limp[oa]s?|clean(?![\s-]?up)|(?:sem|zero|nenhum)\s+(?:\S+\s+)?achados?|no\s+(?:\S+\s+)?findings|all clear)\b/gi;
+const TOOL_WORD = /^(typecheck|tsc|lint|tests?|build|ci|validators?)$/i;
+const NEGATION = /\b(n[aã]o|not|nem|isn't|aren't)\b/i;
+const ROUND = /\b(?:rodadas?|rounds?)\b[ \t:#]{0,3}(?:n[ºo.]{1,2}[ \t]{0,2})?(\d{1,2}(?:[ \t]{0,2}(?:,|e|and|&|\/|-)[ \t]{0,2}\d{1,2}){0,5})\b|\b(\d{1,2})[ \t]{0,1}(?:a|ª|º)[ \t]{1,2}(?:rodada|round)\b/gi;
+
+type Verdict = { ok: boolean; problems: string[] };
+
+function claimsClean(text: string): boolean {
+  return text.split(/(?<=[.!?\n;])/).some((sentence) => {
+    for (const m of sentence.matchAll(CLEAN_WORDS)) {
+      const tokens = sentence.slice(0, m.index).trim().split(/\s+/).filter(Boolean);
+      const word = m[0].toLowerCase();
+      const negatable = /^(limp|clean|all)/.test(word);
+      if (negatable && NEGATION.test(tokens.slice(-3).join(" "))) continue;
+      if (word.startsWith("clean") && tokens.length > 0 && TOOL_WORD.test(tokens[tokens.length - 1])) continue;
+      return true;
+    }
+    return false;
+  });
+}
+
+function checkBody(raw: string): Verdict {
+  const body = raw.replace(/<!--[\s\S]*?-->/g, "").replace(/\/keepwright:clean/g, "");
+  const lines = body.split("\n");
+  const isFence = (t: string) => t.startsWith("```") && !t.slice(3).includes("```");
+  const outside: string[] = [];
+  const open: string[] = [];
+  let hasSection = false;
+  let sectionLevel = 0;
+  let inSection = false;
+  let inFence = false;
+  for (const l of lines) {
+    const t = l.trim();
+    if (isFence(t)) { inFence = !inFence; continue; }
+    if (!inFence && /^#{1,6}\s/.test(t)) {
+      const level = t.match(/^#+/)![0].length;
+      if (SECTION.test(t)) { inSection = true; hasSection = true; sectionLevel = level; continue; }
+      if (!inSection || level <= sectionLevel) inSection = false;
+      else continue;
+    }
+    if (inSection) {
+      const item = t.replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim();
+      if (item && !NONE_ITEM.test(item)) open.push(item);
+    } else if (!inFence) {
+      outside.push(l.replace(/(?<!`)`[^`\n]+`(?!`)/g, ""));
+    }
+  }
+
+  const rounds = [...outside.join("\n").matchAll(ROUND)].flatMap((m) => (m[1] ?? m[2]).match(/\d+/g)!.map(Number));
+  if (rounds.length === 0) return { ok: true, problems: [] };
+
+  const problems: string[] = [];
+  if (!hasSection) {
+    problems.push("the body mentions a round but has no `## Não resolvido` section (write `Nenhum` under it when nothing is left)");
+  }
+  const highest = Math.max(...rounds);
+  if (highest > MAX_ROUNDS) {
+    problems.push(`round ${highest} is above the limit of ${MAX_ROUNDS}: stop at ${MAX_ROUNDS} and list the rest under \`## Não resolvido\``);
+  }
+
+  if (open.length > 0 && claimsClean(outside.join("\n"))) {
+    problems.push(`the body says it is clean but \`## Não resolvido\` lists ${open.length} open item(s)`);
+  }
+  return { ok: problems.length === 0, problems };
+}
+
+{
+  const argv = process.argv.slice(2);
+  const i = argv.indexOf("--body-file");
+  let body = process.env.PR_BODY || "";
+  if (i !== -1) {
+    if (!argv[i + 1]) { console.error("error: --body-file needs a path"); process.exit(2); }
+    try {
+      body = readFileSync(argv[i + 1], "utf8");
+    } catch {
+      console.error(`error: cannot read ${argv[i + 1]}`);
+      process.exit(2);
+    }
+  }
+  if (!body.trim()) {
+    console.log("[validate-pr-fix-rounds] SKIP: no PR_BODY (pre-push has no PR yet).");
+    process.exit(0);
+  }
+  const v = checkBody(body);
+  if (v.ok) { console.log("[validate-pr-fix-rounds] OK"); process.exit(0); }
+  console.error("[validate-pr-fix-rounds] REJECTED");
+  for (const p of v.problems) console.error(`  - ${p}`);
+  process.exit(1);
+}
